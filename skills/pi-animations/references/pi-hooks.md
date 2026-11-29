@@ -48,8 +48,9 @@ Symptom: a painting or picture silently stops appearing.
 ## Testing
 
 `scripts/test-session.sh [cols] [rows] [--auth]` starts Pi in tmux session `pi-anim` with a
-throwaway copy of the config (`PI_CODING_AGENT_DIR`), loading the extensions and themes
-from this package. It needs tmux and a POSIX shell (Linux, macOS or WSL). `--auth` also copies the login, which
+throwaway copy of the config (`PI_CODING_AGENT_DIR`). It takes the extensions and themes
+from the package it is in, or from `~/.pi/agent` when installed loose there, and needs tmux
+and a POSIX shell (Linux, macOS or WSL). `--auth` also copies the login, which
 is needed for anything that depends on a model being selected (thinking levels).
 
 ```sh
@@ -71,8 +72,10 @@ m 64 40 10 M                      # wheel up (65 is wheel down)
 ```
 
 Simulating a reply: edit the **test copy** of the extension (in the throwaway config) to
-register a temporary command that calls `scene?.work(true, "text on screen")`,
-`scene?.demon("read", "read")`, `scene?.flock(7)`, then `scene?.work(false)` after a delay.
+register a temporary command that calls `scene?.work(true)`,
+`scene?.demon("read", "read", "hook")`, `scene?.answer(true)` after a few seconds, then
+`scene?.work(false)`. To see the bats at a given context fill, make the `usage` callback
+passed to `createScene` return a fixed `{ tokens, fill }`.
 
 Painted rows can be counted with
 `tmux capture-pane -t pi-anim -p -e | rg -c '48;2;'` (background colour codes).

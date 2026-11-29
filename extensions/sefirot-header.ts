@@ -6,14 +6,14 @@
  *
  *   Tree face     info panel (model, hardware, tools, extensions), the theme you chose
  *   Figures face  live six-point shape of the machine's load (CPU, memory, network, disk),
- *                 the "hell" theme
+ *                 the "hell" theme. The selected model sits on the version line above it.
  *
  * On the figures face a painting of a volcano at dusk sits behind the editor and the footer.
- * When a prompt is sent it rises behind the conversation up to the prompt's own line, stays
- * there through the thinking and the answer, then sinks back (`/hell` changes this). Bats
- * follow the conversation: a steady stream that grows with the tokens used, none before the
- * first prompt, and groups as the model thinks. Daemons follow its actions: a tagged streak
- * of text is fired out of the cave for every tool it uses. Lines that scroll off the top of
+ * While the model is thinking or using tools it rises to fill the screen to the top; when
+ * the answer's own text starts to arrive it sinks back down (`/hell` changes this). Bats
+ * leave the cave by how full the context is: none before the first prompt, a few early on,
+ * a swarm as it nears full. On the horizon is a city: for every tool the model uses, a devil
+ * strikes a rooftop, lifts a person off it and carries them to the crater. Lines that scroll off the top of
  * the screen are hurled into the crater by devils (nothing is lost: the transcript has only
  * scrolled). While a slash command is being typed the sky rises and a solar eclipse plays.
  *
@@ -904,13 +904,14 @@ function radarLines(
 
 // ── Cave scene ───────────────────────────────────────────────────────────────
 // On the figures face a painting sits at the bottom of the screen. At rest it is small: only
-// behind the editor and the footer, which keep their own text and layout. When a prompt is
-// sent it rises behind the conversation, up to the line of the prompt itself, and stays behind
-// the thinking and the answer as they arrive; when the answer is complete it sinks back down
-// to the editor, the bats with it. Bats also leave the cave in groups as the model thinks.
+// behind the editor and the footer, which keep their own text and layout. While the model is
+// thinking or using tools it rises behind the conversation to the top of the screen; when the
+// answer's own text starts to arrive it sinks back down to the editor, the bats with it, and
+// drops the rest of the way when the run ends.
 // The mountain is a volcano that always fits the picture: a low cone at rest, full height
-// when risen. Lines that scroll off the top of the screen are thrown into its crater by
-// devils, and each tool the model uses fires a tagged daemon out of the cave. A cliff with a cave, a dusk sky and a moon, drawn as half-block pixels, two per
+// when risen. Bats leave its cave by how full the context is. Lines that scroll off the top
+// of the screen are thrown into its crater by devils, and for each tool the model uses a
+// devil carries someone there from the city on the horizon. A cliff with a cave, a dusk sky and a moon, drawn as half-block pixels, two per
 // cell. It never lies behind messages. It belongs to the bottom of the conversation: while
 // the transcript is scrolled up the band folds away and the editor and footer are plain, and
 // when the transcript is back at its end the painting returns with the editor set into it.
@@ -921,12 +922,9 @@ function radarLines(
 // only to read how far the transcript is scrolled. If either is not what is expected, that
 // part is simply skipped.
 const SCENE_KEY = "sefirot-scene";
-const RISE_MAX = 18; // rows the painting may climb above the editor, if the prompt is further up than that
 const RISE_STEP = 2; // rows per frame on the way up
-const RISE_FALL_TICKS = 3; // frames per row on the way down: about a third of a second each
-const FLOCK_EVERY = 500; // characters of thinking per group of bats
-const FLOCK_SIZE: Record<string, number> = { off: 0, minimal: 2, low: 3, medium: 5, high: 7, xhigh: 9, max: 12 };
-const FLOCK_MAX = 90; // bats in the air from groups at once
+const RISE_FALL_TICKS = 3; // frames per row while the answer arrives: about a third of a second each
+const RISE_DROP_TICKS = 1; // frames per row once the run is over: the rest comes down quickly
 const ECLIPSE_ROWS = 9; // rows the sky rises while a slash command is being typed
 const ECLIPSE_SUN_PX = 6; // radius of the sun in pixels (half-rows)
 const ECLIPSE_LOOP_S = 16; // seconds for the moon to cross; totality is in the middle
@@ -939,9 +937,10 @@ const TEXT_SCRIM = 0.5; // the painting is darkened this much directly behind a 
 // 1 keeps it solid, 0 lets the painting through completely.
 const DOCK_TINT = 1; // menus and selections in the editor area stay solid, so the selected item is clear
 const MESSAGE_TINT = 0; // message and tool blocks in the conversation do not cut the painting into strips
-const BAT_MAX = 60;
+const BAT_MAX = 220; // bats in the air when the context is full
+const BAT_FEW = 3; // ... and when a conversation has only just begun
+const BAT_CURVE = 1.6; // above 1, the swarm thickens fastest as the context nears full
 const BAT_CYCLE_S = 9; // seconds from the cave mouth to the right edge
-const TOKENS_PER_BAT_SQUARED = 400; // bats = sqrt(tokens / this): 2 at 1.6k, 16 at 100k, 50 at 1M
 
 /** Deterministic noise in 0..1. */
 function noise(n: number): number {
@@ -978,6 +977,7 @@ interface Backdrop {
 	craterX: number; // the volcano's vent, where words are thrown out
 	craterY: number;
 	skyFrom: number; // first column clear of the volcano
+	roofs: Array<[number, number]>; // the city's rooftops, as pixel [x, y]: where people are taken from
 }
 
 /** Smooth one-dimensional terrain noise in 0..1: random heights joined by eased slopes. */
@@ -993,7 +993,7 @@ function terrain(x: number, seed: number): number {
  * a taller picture shows more of the mountain and then open sky above it, never a stretched
  * copy of a shorter one.
  */
-function paintBackdrop(width: number, height: number, withMoon: boolean, maxPeak = MOUNTAIN_PX): Backdrop {
+function paintBackdrop(width: number, height: number, withMoon: boolean, maxPeak = MOUNTAIN_PX, ruin = 0): Backdrop {
 	const pixels = new Uint8Array(width * height * 3);
 	const horizon = height - GROUND_PX; // first ground row
 	// The whole scene always fits: behind the editor alone it is a small complete picture, a low
@@ -1008,7 +1008,7 @@ function paintBackdrop(width: number, height: number, withMoon: boolean, maxPeak
 	const mouthUp = Math.max(1.5, 4.5 * Math.min(1, scale * 1.6)); // cave mouth center, pixels above the ground
 	const mouthR = Math.max(1, 3.6 * Math.min(1, scale * 1.6));
 	const moonX = width - Math.max(10, Math.round(width * 0.14));
-	const moonUp = Math.max(4, Math.min(17, horizon - 4));
+	const moonUp = Math.max(4, Math.min(25, horizon - 4)); // clear of the city's rooftops when there is room
 
 	// The volcano: concave flanks rising to a rim, a crater notched into the top, the left flank
 	// running off the edge of the picture.
@@ -1023,6 +1023,24 @@ function paintBackdrop(width: number, height: number, withMoon: boolean, maxPeak
 	// Far range: lower, hazier ridges along the whole horizon.
 	const far = (x: number) => (3 + terrain(x / 15, 90) * 9 + terrain(x / 5, 150) * 3) * Math.max(0.35, peak / MOUNTAIN_PX);
 	const nearHeights = Array.from({ length: width + 3 }, (_, x) => near(x));
+	// The city: a skyline on the horizon to the right of the volcano, in front of the far range.
+	// Blocks of different widths and heights, a spire here and there, a few windows still lit.
+	const cityHeights = new Float32Array(width);
+	const roofs: Array<[number, number]> = [];
+	const cityScale = Math.max(0.3, Math.min(1, (horizon - 3) / 26));
+	for (let x = Math.max(foot + 10, Math.round(width * 0.5)), k = 0; x < width - 3; k++) {
+		const wide = 3 + Math.floor(noise(k * 3.1 + 5) * 5);
+		// `ruin` (0 to 6) knocks buildings down and leaves their tops ragged.
+		const standing = 1 - Math.min(0.78, ruin * 0.2 * noise(k * 4.4 + 3));
+		const tall = Math.max(2, cityScale * (5 + noise(k * 7.7 + 2) * 13) * standing);
+		for (let i = 0; i < wide && x + i < width - 3; i++) {
+			cityHeights[x + i] = Math.max(1, tall - (ruin >= 2 ? noise((x + i) * 9.1) * ruin * 0.55 * cityScale : 0));
+		}
+		const mid = Math.min(width - 4, x + Math.floor(wide / 2));
+		if (noise(k * 1.9 + 8) > 0.78) cityHeights[mid] = tall + Math.max(1, 3 * cityScale); // a spire
+		roofs.push([mid, horizon - Math.round(cityHeights[mid])]);
+		x += wide + (noise(k * 5.3) > 0.6 ? 1 : 0);
+	}
 
 	for (let y = 0; y < height; y++) {
 		const up = horizon - y; // pixels above the ground; zero or less is ground
@@ -1041,6 +1059,9 @@ function paintBackdrop(width: number, height: number, withMoon: boolean, maxPeak
 				const mouth = ((x - mouthX) / (mouthR * 2)) ** 2 + ((up - mouthUp) / mouthR) ** 2;
 				if (mouth < 1) color = [2, 1, 3];
 				else if (mouth < 1.45) color = x > mouthX ? [104, 46, 38] : [12, 6, 9]; // lit lip, shadowed back
+			} else if (up <= cityHeights[x]) {
+				const lit = up > 1 && x % 2 === 0 && Math.floor(up) % 2 === 0 && noise(x * 3.3 + Math.floor(up) * 5.1) > 0.7 + ruin * 0.045;
+				color = lit ? [255, 176, 84] : up > cityHeights[x] - 1 ? [44, 16, 20] : [12, 5, 10];
 			} else if (up < far(x)) {
 				color = mix([48, 18, 30], sky, 0.25 + 0.35 * (up / 15)); // haze thickens toward the ridge line
 			} else {
@@ -1060,6 +1081,7 @@ function paintBackdrop(width: number, height: number, withMoon: boolean, maxPeak
 		craterX: Math.round(center),
 		craterY: Math.round(horizon - nearHeights[Math.round(center)]),
 		skyFrom: foot + 2,
+		roofs,
 	};
 }
 
@@ -1215,23 +1237,198 @@ function paintBehind(
 // Letters drawn over the painting in cells that are otherwise empty, keyed by row * width + column.
 type Overlay = Map<number, [string, RGB]>;
 
-// Tool daemons: for every tool the model uses, a tagged streak of text is fired out of the
-// cave and across the picture, trailing a few flickering hex bytes.
+// For every tool the model uses, someone is killed, in a way that depends on the tool, and a
+// devil (ψ) then carries the body over to the volcano, tagged with the tool's name, and drops
+// it into the crater. In a tall picture the kill is a close-up in the foreground; in a short
+// one it is a distant strike on a rooftop in the city.
 type DemonKind = "read" | "write" | "act";
 const DAEMON_COLOR: Record<DemonKind, RGB> = {
 	read: [255, 170, 60],
 	write: [255, 236, 120],
 	act: [255, 250, 235],
 };
-const DAEMON_MIN_S = 1.3; // seconds from the cave to the right edge, fastest and slowest
-const DAEMON_MAX_S = 2.4;
+const STRIKE_S = 0.35; // the flash on the rooftop before the devil lifts off
+const DAEMON_MIN_S = 1.6; // seconds from the rooftop to the crater, fastest and slowest
+const DAEMON_MAX_S = 2.6;
 const DAEMON_MAX = 30;
+const VICTIM = "i";
+// When the painting is tall enough, the kill happens up close instead: the demon charges in
+// from the city to stand over a person in the foreground, kills them, and lunges out past the
+// camera. Only then does a small devil carry the body off to the crater.
+const CLOSEUP_MIN_PX = 40; // picture height (pixels) needed for the close-up; shorter ones keep the distant strike
+const CLOSEUP_S = 1.6; // the whole close-up
+const CHARGE_S = 0.5; // ... of which the charge in
+const SWING_S = 0.16; // ... and the blow
+const LUNGE_S = 0.3; // ... and, at the end, the lunge at the camera
+const DEMON_UNITS = 46; // the demon is modelled this many units tall, the person 28
 
-function demonFor(tool: string): { label: string; kind: DemonKind } {
+// ── Cutscenes ────────────────────────────────────────────────────────────────
+// When the painting fills enough of the screen, a tool call opens with a cutscene: a caption
+// says what the tool is doing, one of the demons below takes over the picture, kills the
+// person standing in front of it in its own way, and the body is then carried to the crater.
+// The drawings are ASCII art by other people; their signatures are kept. See THIRD_PARTY.md.
+const ART_SUCCUBUS = [
+	"         .m.                                   ,_",
+	"         ' ;M;                                ,;m `",
+	"           ;M;.           ,      ,           ;SMM;",
+	"          ;;Mm;         ,;  ____  ;,         ;SMM;",
+	"         ;;;MM;        ; (.MMMMMM.) ;       ,SSMM;;",
+	"       ,;;;mMp'        l  ';mmmm;/  j       SSSMM;;",
+	"     .;;;;;MM;         .\\,.mmSSSm,,/,      ,SSSMM;;;",
+	"    ;;;;;;mMM;        .;MMmSSSSSSSmMm;     ;MSSMM;;;;",
+	"   ;;;;;;mMSM;     ,_ ;MMmS;;;;;;mmmM;  -,;MMMMMMm;;;;",
+	"  ;;;;;;;MMSMM;     \\\"*;M;( ( '') );m;*\"/ ;MMMMMM;;;;;,",
+	" .;;;;;;mMMSMM;      \\(@;! _     _ !;@)/ ;MMMMMMMM;;;;;,",
+	" ;;;;;;;MMSSSM;       ;,;.*o*> <*o*.;m; ;MMMMMMMMM;;;;;;,",
+	".;;;;;;;MMSSSMM;     ;Mm;           ;M;,MMMMMMMMMMm;;;;;;.",
+	";;;;;;;mmMSSSMMMM,   ;Mm;,   '-    ,;M;MMMMMMMSMMMMm;;;;;;;",
+	";;;;;;;MMMSSSMMMMMMMm;Mm;;,  ___  ,;SmM;MMMMMMSSMMMM;;;;;;;;",
+	";;'\";;;MMMSSSSMMMMMM;MMmS;;,  \"  ,;SmMM;MMMMMMSSMMMM;;;;;;;;.",
+	"!   ;;;MMMSSSSSMMMMM;MMMmSS;;._.;;SSmMM;MMMMMMSSMMMM;;;;;;;;;",
+	"    ;;;;*MSSSSSSMMMP;Mm*\"'q;'   `;p*\"*M;MMMMMSSSSMMM;;;;;;;;;",
+	"    ';;;  ;SS*SSM*M;M;'     `-.        ;;MMMMSSSSSMM;;;;;;;;;,",
+	"     ;;;. ;P  `q; qMM.                 ';MMMMSSSSSMp' ';;;;;;;",
+	"     ;;;; ',    ; .mm!     \\.   `.   /  ;MMM' `qSS'    ';;;;;;",
+	"     ';;;       ' mmS';     ;     ,  `. ;'M'   `S       ';;;;;",
+	"      `;;.        mS;;`;    ;     ;    ;M,!     '  luk   ';;;;",
+	"       ';;       .mS;;, ;   '. o  ;   oMM;                ;;;;",
+	"        ';;      MMmS;; `,   ;._.' -_.'MM;                 ;;;",
+	"         `;;     MMmS;;; ;   ;      ;  MM;                 ;;;",
+	"           `'.   'MMmS;; `;) ',    .' ,M;'                 ;;;",
+	"              \\    '' ''; ;   ;    ;  ;'                   ;;",
+	"               ;        ; `,  ;    ;  ;                   ;;",
+	"                        |. ;  ; (. ;  ;      _.-.         ;;",
+	"           .-----..__  /   ;  ;   ;' ;\\  _.-\" .- `.      ;;",
+	"         ;' ___      `*;   `; ';  ;  ; ;'  .-'    :      ;",
+	"         ;     \"\"\"*-.   `.  ;  ;  ;  ; ' ,'      /       |",
+	"         ',          `-_    (.--',`--'..'      .'        ',",
+	"           `-_          `*-._'.\\\\;||\\\\)     ,'",
+	"              `\"*-._        \"*`-ll_ll'l    ,'",
+	"                 ,==;*-._           \"-.  .'",
+	"              _-'    \"*-=`*;-._        ;'",
+	"            .\"            ;'  ;\"*-.    `",
+	"            ;   ____      ;//'     \"-   `,",
+	"            `+   .-/                 \".\\;",
+	"              `*\" /                    \"'",
+];
+const ART_FIEND = [
+	"            ._                                            ,",
+	"             (`)..                                    ,.-')",
+	"              (',.)-..                            ,.-(..`)",
+	"               (,.' ,.)-..                    ,.-(. `.. )",
+	"                (,.' ..' .)-..            ,.-( `.. `.. )",
+	"                 (,.' ,.'  ..')-.     ,.-( `. `.. `.. )",
+	"                  (,.'  ,.' ,.'  )-.-('   `. `.. `.. )",
+	"                   ( ,.' ,.'    _== ==_     `.. `.. )",
+	"                    ( ,.'   _==' ~  ~  `==_    `.. )",
+	"                     \\  _=='   ----..----  `==_   )",
+	"                  ,.-:    ,----___.  .___----.    -..",
+	"              ,.-'   (   _--====_  \\/  _====--_   )  `-..",
+	"          ,.-'   .__.'`.  `-_I0_-'    `-_0I_-'  .'`.__.  `-..",
+	"      ,.-'.'   .'      (          |  |          )      `.   `.-..",
+	"  ,.-'    :    `___--- '`.__.    / __ \\    .__.' `---___'    :   `-..",
+	"-'_________`-____________'__ \\  (O)  (O)  / __`____________-'________`-",
+	"                            \\ . _  __  _ . /",
+	"                             \\ `V-'  `-V' |",
+	"                              | \\ \\ | /  /",
+	"                               V \\ ~| ~/V",
+	"                                |  \\  /|",
+	"                                 \\~ | V             - JGG",
+	"                                  \\  |",
+	"                                   VV",
+];
+const ART_IMP = [
+	"      `  `",
+	"",
+	"      \\    \\",
+	"       \\\\___\\\\___ /\\",
+	"      /____      \\   \\",
+	"     / /\\  \\   /\\ \\   |",
+	"    | |_@|_ \\ // \\ \\ /",
+	"   //\\       ||_ | |/",
+	"  / /  \\__|     /  /",
+	" |__-     /   \\/ /",
+	"   /___/     / /",
+	"   \\       /  |",
+	"    |    /    \\___",
+	"    |  /           \\",
+	"   ///|     ________\\",
+	"  ///  \\___/",
+	" //                -Andrew Turnbull-",
+	"/",
+];
+const ART_DRAGON = [
+	"                                ,     /~/'   ,--,",
+	"                               _/`, ,/'/'   /'/~",
+	"                             .'___|/ /____/'/'   __/|",
+	"                             /~  __        `\\ /~~, /'",
+	"                      _,-,__/'  ,       \\   /'/~/ /'",
+	"                    .~      `   \\_/  / ,     \"~_/'  ,-'~~~~~---,_",
+	"                    `,               `~    `~~~|   /'    ~~\\__   `~\\_",
+	"            |~~~/     `~---,__        _,      /'  | /~~\\  _/' ~~\\    `~,",
+	"            |/\\`\\          /'     _,-~/      /'  .' __ `/'       `~\\    \\",
+	"   |~~~/       `\\`\\        `-\\/\\/~   /'    .'    |    `| \\/    |    `\\_  |",
+	"   |/\\`\\         `,`\\              /'      |_  ,' /~\\ /' |' |  `\\     \\~\\|",
+	"      `\\`\\    _/~~_/~'            /'      /' ~~/     /   `\\ `\\,  | \\   |",
+	"~/      `\\`\\/~ _/~                ~/~~~~\\/'    `\\__/' \\/\\  `\\_/\\ `\\~~\\ |",
+	"\\`\\    _/~'    \\               /~~'                `~~~\\`~~~'   `~~'  `'__",
+	" `\\`\\/~ _/~\\    `\\           /' _/                      `\\        _,-'~~ |",
+	"   `\\_/~    `\\    `\\       _|--'                          |      `\\     |'",
+	"              `\\    `\\   /'          _/'                  |       /' /\\|'",
+	"                /\\/~~\\-/'        _,-'                     |     /' /'  `",
+	"                |_`\\~~~/`\\     /~                          \\/~~' /'",
+	"                   |`\\~ \\ `\\   `\\                           `| /'",
+];
+
+// The person: head, torso, two arms, two legs, each cell tagged so that parts can come off.
+const HUMAN = ["  _  ", " (_) ", " /|\\ ", "/ | \\", " / \\ ", "/   \\"];
+const HUMAN_PART = ["  h  ", " hhh ", " atb ", "a t b", " c d ", "c   d"]; // h head, t torso, a b arms, c d legs
+
+interface CutArt {
+	lines: string[];
+	act: "lasers" | "devour";
+	mouth: [number, number]; // column and row in the drawing where a person is eaten
+	float: boolean; // afterwards the body is lifted by the demon's eyes rather than dropped
+}
+const CUT_ART: Record<Strike, CutArt> = {
+	hook: { lines: ART_SUCCUBUS, act: "lasers", mouth: [31, 15], float: false }, // read, ls
+	sweep: { lines: ART_FIEND, act: "devour", mouth: [36, 18], float: true }, // grep, find
+	slash: { lines: ART_IMP, act: "devour", mouth: [4, 8], float: false }, // write
+	cross: { lines: ART_IMP, act: "devour", mouth: [4, 8], float: false }, // edit
+	blast: { lines: ART_DRAGON, act: "devour", mouth: [21, 6], float: false }, // bash and the rest
+};
+const CUT_S = 3.2; // one cutscene, start to finish
+const CUT_ATTACK_S = 0.9; // the caption and the demon's entrance come before this
+const CUT_MIN_ROWS = 18; // rows of painting above the editor needed for a cutscene
+
+// The city's fate follows the context window. Each threshold of fill adds something worse,
+// and what came before carries on: smoke and fire, bombing, lasers, saucers, meteors, the bomb.
+const CITY_STAGES = [0.12, 0.28, 0.44, 0.6, 0.76, 0.9];
+
+/**
+ * How much of the screen the painting takes on the figures face:
+ *   minimal  only behind the editor and footer, always
+ *   rise     behind the editor at rest; fills the screen while the model thinks or uses tools
+ *   full     behind the whole conversation, always
+ */
+type SceneMode = "minimal" | "rise" | "full";
+const SCENE_MODES: SceneMode[] = ["minimal", "rise", "full"];
+
+// How the person is killed depends on the tool:
+//   hook   read, ls            run through from below and hoisted: a red line straight up
+//   sweep  grep, find, search  a blade swept level across the rooftop
+//   slash  write               one diagonal cut
+//   cross  edit, patch         two cuts, crossing
+//   blast  bash and the rest   blown apart: a burst of fire that keeps burning for a moment
+type Strike = "hook" | "sweep" | "slash" | "cross" | "blast";
+
+function demonFor(tool: string): { label: string; kind: DemonKind; strike: Strike } {
 	const name = tool.toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 10) || "tool";
-	if (/^(read|grep|find|ls|glob|search)/.test(name)) return { label: name, kind: "read" };
-	if (/^(write|edit|patch)/.test(name)) return { label: name, kind: "write" };
-	return { label: name === "bash" ? "exec" : name, kind: "act" };
+	if (/^(grep|find|glob|search)/.test(name)) return { label: name, kind: "read", strike: "sweep" };
+	if (/^(read|ls)/.test(name)) return { label: name, kind: "read", strike: "hook" };
+	if (/^(edit|patch)/.test(name)) return { label: name, kind: "write", strike: "cross" };
+	if (/^write/.test(name)) return { label: name, kind: "write", strike: "slash" };
+	return { label: name === "bash" ? "exec" : name, kind: "act", strike: "blast" };
 }
 
 // Lines that scroll off the top of the screen are seized by devils (ψ) and hurled into the
@@ -1327,14 +1524,14 @@ interface Renderable {
 interface Scene {
 	/** `on`: paint at all (follows the face that is showing). `band`: the band above the editor may rise. */
 	show(on: boolean, band: boolean): void;
-	/** A prompt was sent (the painting rises to it) or its answer is complete (it sinks back). */
-	work(active: boolean, prompt?: string): void;
-	/** Send a group of bats out of the cave together. */
-	flock(size: number): void;
+	/** A prompt was sent (the painting rises to the top) or its run is over (it drops back). */
+	work(active: boolean): void;
+	/** The answer's text is arriving (true) or the model went back to thinking or using a tool (false). */
+	answer(active: boolean): void;
 	/** The size setting changed: redraw. */
 	refresh(): void;
-	/** Fire a tool daemon out of the cave (the model used a tool). */
-	demon(label: string, kind: DemonKind): void;
+	/** A devil takes someone from the city to the crater (the model used a tool). */
+	demon(label: string, kind: DemonKind, strike: Strike, detail?: string): void;
 	/** A slash command is being typed: the sky rises and an eclipse plays until one is chosen. */
 	eclipse(active: boolean): void;
 	/** The band's rows: blank lines that the dock painting fills. */
@@ -1346,7 +1543,7 @@ interface Scene {
 
 function createScene(
 	tui: { requestRender(): void; terminal: { columns: number }; children?: unknown[] },
-	tokens: () => number,
+	usage: () => { tokens: number; fill: number }, // context tokens used, and that as a share of the window
 	openAtTop: { armed: boolean },
 	slash?: () => void, // called every frame to check whether a slash command is being typed
 	mode: () => SceneMode = () => "rise",
@@ -1383,15 +1580,29 @@ function createScene(
 	let bandGoal = 0; // the height it is moving toward
 	let bandTicks = 0;
 	let working = false; // a prompt is being answered
-	let promptKey = ""; // how its first line starts, to find it on screen
+	let answering = false; // ... and the answer's own text is arriving, rather than thinking or tool use
 	let rise = 0; // rows of transcript above the dock that are painted now
 	let riseGoal = 0;
 	let riseTicks = 0;
 	let dockRows = 0; // height of the dock in the last frame
-	let latest: { width: number; rows: number; pixels: Uint8Array; overlay: Overlay } | undefined; // the picture last drawn
+	let latest: { width: number; rows: number; pixels: Uint8Array; overlay: Overlay; cover: Set<number> } | undefined; // the picture last drawn
 	let overlay: Overlay = new Map(); // the flying words of the picture being drawn
-	let flocks: Bat[] = []; // bats sent out in groups; each crosses once
-	let demons: Array<{ label: string; kind: DemonKind; born: number; life: number; arc: number; wave: number }> = [];
+	let demons: Array<{
+		label: string;
+		detail: string; // what the tool is working on, for the caption
+		kind: DemonKind;
+		strike: Strike;
+		cut: boolean; // opens with a cutscene
+		from?: [number, number]; // where the body is when the cutscene ends, in pixels
+		born: number;
+		life: number;
+		arc: number;
+		roof: number;
+	}> = [];
+	let cover = new Set<number>(); // picture rows a cutscene has taken over: the text there is not drawn
+	let sceneRows = 0; // rows of painting above the dock in the picture last drawn
+	let fillNow = 0; // how full the context is, 0 to 1
+	let closeUp = false; // the picture last drawn was tall enough for the close-up kill
 	// Fragments of lines on their way from the top of the screen to the crater, in screen cells.
 	let thrown: Array<{ text: string; col: number; row: number; born: number }> = [];
 	let devils: Array<{ col: number; born: number }> = [];
@@ -1407,8 +1618,10 @@ function createScene(
 		// Asking for the context size walks the session, so do it at most every two seconds.
 		if (lastCount && performance.now() - lastCount < 2000) return;
 		lastCount = performance.now();
-		const used = tokens();
-		wanted = used > 0 ? Math.max(1, Math.min(BAT_MAX, Math.round(Math.sqrt(used / TOKENS_PER_BAT_SQUARED)))) : 0;
+		// None before the first prompt, a few early on, and a swarm as the context nears full.
+		const { tokens, fill } = usage();
+		fillNow = fill;
+		wanted = tokens > 0 ? Math.max(1, Math.min(BAT_MAX, Math.round(BAT_FEW + (BAT_MAX - BAT_FEW) * fill ** BAT_CURVE))) : 0;
 	};
 	/** Send out bats that should be flying and call in those that should not, each as it reaches the edge. */
 	const muster = (now: number) => {
@@ -1429,12 +1642,13 @@ function createScene(
 		// moon is left out.
 		const moon = eclipseStart === undefined;
 		const full = mode() === "full";
-		const key = `${width}x${rows}${moon ? "m" : ""}${full ? "f" : ""}`;
+		const ruin = CITY_STAGES.filter((at) => fillNow >= at).length;
+		const key = `${width}x${rows}${moon ? "m" : ""}${full ? "f" : ""}r${ruin}`;
 		let backdrop = backdrops.get(key);
 		if (!backdrop) {
 			if (backdrops.size > 40) backdrops.clear();
 			// Filling the screen, the volcano may stand taller: up to two fifths of the picture.
-			backdrop = paintBackdrop(width, rows * 2, moon, full ? Math.max(MOUNTAIN_PX, Math.round(rows * 2 * 0.4)) : MOUNTAIN_PX);
+			backdrop = paintBackdrop(width, rows * 2, moon, full ? Math.max(MOUNTAIN_PX, Math.round(rows * 2 * 0.4)) : MOUNTAIN_PX, ruin);
 			backdrops.set(key, backdrop);
 		}
 		return backdrop;
@@ -1488,10 +1702,9 @@ function createScene(
 		// The ribbon climbs at most this far, so in a tall picture the bats do not all leave for the top.
 		// (Filling the screen, they have all of it.)
 		const ceiling = mode() === "full" ? 1 : Math.max(1, scene.mouthY - 22);
-		[...bats, ...flocks].forEach((bat, i) => {
+		bats.forEach((bat, i) => {
 			if (Number.isNaN(bat.born) || now < bat.born) return;
-			const p = i < bats.length ? ((now - bat.born) * bat.speed) % 1 : (now - bat.born) * bat.speed;
-			if (p >= 1) return; // a group's bat has left the picture
+			const p = ((now - bat.born) * bat.speed) % 1;
 			// A ribbon that climbs out of the mouth and levels off across the sky, each bat wobbling in it.
 			const x = scene.mouthX + p * (width - scene.mouthX + 4);
 			const climb = 1 - (1 - Math.min(1, p * 2.2)) ** 2;
@@ -1510,6 +1723,8 @@ function createScene(
 			}
 		});
 		overlay = new Map();
+		cover = new Set();
+		sceneRows = Math.max(0, rows - dockRows);
 		// The crater flares when a thrown line falls into it.
 		const flare = 1 - (now - craterHot) / 0.6;
 		if (flare > 0) {
@@ -1526,24 +1741,450 @@ function createScene(
 			if (row < 0 || row >= rows) continue;
 			for (const [col, letter] of letters) overlay.set(row * width + col, letter);
 		}
-		// Tool daemons: tagged streaks fired from the cave, each on its own arc.
+		// Filled shapes for the foreground figures.
+		const poly = (points: Array<[number, number]>, color: RGB) => {
+			const ys = points.map((point) => point[1]);
+			for (let y = Math.ceil(Math.min(...ys)); y <= Math.floor(Math.max(...ys)); y++) {
+				const xs: number[] = [];
+				for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+					const [xi, yi] = points[i];
+					const [xj, yj] = points[j];
+					if (yi > y !== yj > y) xs.push(xi + ((y - yi) / (yj - yi)) * (xj - xi));
+				}
+				xs.sort((a, b) => a - b);
+				for (let k = 0; k + 1 < xs.length; k += 2) {
+					for (let x = Math.round(xs[k]); x <= Math.round(xs[k + 1]); x++) dot(x, y, color);
+				}
+			}
+		};
+		const disc = (cx: number, cy: number, r: number, color: RGB) => {
+			for (let dy = -Math.ceil(r); dy <= Math.ceil(r); dy++) {
+				for (let dx = -Math.ceil(r); dx <= Math.ceil(r); dx++) {
+					if (dx * dx + dy * dy <= r * r + 0.3) dot(cx + dx, cy + dy, color);
+				}
+			}
+		};
+		const stroke = (x0: number, y0: number, x1: number, y1: number, thick: number, color: RGB) => {
+			const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
+			for (let i = 0; i <= steps; i++) disc(x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps, thick / 2, color);
+		};
+		/**
+		 * The close-up kill, `since` seconds in. The person stands in the foreground; the demon
+		 * charges in from the distance, growing as it comes, strikes in the way of its tool, stands
+		 * over what is left, then lunges out past the camera. Figures are drawn in model units
+		 * (feet at 0, up is positive) and placed by `place`.
+		 */
+		const kill = (demon: (typeof demons)[number], since: number, stageX: number, ground: number, unit: number) => {
+			const ease = (v: number) => {
+				const c = Math.max(0, Math.min(1, v));
+				return c * c * (3 - 2 * c);
+			};
+			const place = (ox: number, oy: number, scale: number) => (x: number, y: number): [number, number] => [ox + x * scale, oy - y * scale];
+			const swing = Math.max(0, Math.min(1, (since - CHARGE_S) / SWING_S)); // 0..1 through the blow
+			const after = since - CHARGE_S - SWING_S; // seconds since it landed
+			const lunge = ease((since - (CLOSEUP_S - LUNGE_S)) / LUNGE_S);
+			const seed = demon.roof * 97;
+
+			// The demon: far off and small at first, then over the person, then past the camera.
+			const near = ease(since / CHARGE_S);
+			const size = unit * (0.12 + 0.88 * near ** 1.4) * (1 + 1.4 * lunge);
+			const demonX = stageX + 13 * unit + (1 - near) * Math.min(60 * unit, width - stageX - 13 * unit - 6);
+			const d = place(demonX, ground + lunge * 22 * unit, size);
+			const hide: RGB = [62, 9, 17];
+			const beat = Math.sin(now * 7 + seed) * 3;
+			for (const side of [-1, 1]) {
+				poly([d(side * 8, 30), d(side * 34, 44 + beat), d(side * 30, 26 + beat * 0.5), d(side * 22, 24), d(side * 18, 14), d(side * 9, 20)], [34, 5, 11]);
+			}
+			for (const side of [-1, 1]) poly([d(side * 7, 0), d(side * 2, 0), d(side * 1, 14), d(side * 8, 14)], hide);
+			poly([d(-9, 13), d(9, 13), d(12, 30), d(-12, 30)], hide);
+			disc(...d(0, 35), 5.5 * size, hide);
+			for (const side of [-1, 1]) poly([d(side * 5, 38), d(side * 2, 39), d(side * 9, 46)], [104, 16, 26]);
+			stroke(...d(12, 29), ...d(16, 16), 3 * size, hide);
+			// The striking arm: raised on the way in, brought down and across with the blow.
+			const hand: [number, number] = [-12 + (1 - swing) * 2 - swing * 12, 29 + (1 - swing) * 14 - swing * 9];
+			stroke(...d(-12, 29), ...d(hand[0], hand[1]), 3 * size, hide);
+			stroke(...d(hand[0], hand[1]), ...d(hand[0] - 9, hand[1] + 6 - swing * 10), Math.max(1, size), [214, 204, 196]);
+			const lit: RGB = after > 0 ? [255, 250, 200] : [255, 196, 60];
+			for (const side of [-1, 1]) disc(...d(side * 2.2, 36), Math.max(0.5, 0.9 * size), lit);
+
+			// The person, in pieces that can come apart: head, upper body, lower body.
+			const personX = stageX - 9 * unit;
+			const fall = (time: number, vx: number, vy: number): [number, number] => [vx * time, vy * time - 60 * time * time];
+			let head: [number, number] = [0, 0];
+			let upper: [number, number] = [0, 0];
+			let lower: [number, number] = [0, 0];
+			let whole = true;
+			const t = Math.max(0, after);
+			if (demon.strike === "hook") {
+				// Run through from below and hoisted off the ground.
+				const lift = 7 * ease(t * 4) + Math.sin(now * 30) * (t < 0.5 ? 0.6 : 0);
+				head = upper = lower = [0, lift];
+			} else if (demon.strike === "sweep") {
+				// The head comes off; the body stands a moment, then drops.
+				head = fall(t, -26, 34);
+				upper = lower = [0, -(Math.max(0, t - 0.3) ** 2) * 150];
+			} else if (demon.strike === "slash") {
+				// Cut through the chest: the top half slides off the bottom.
+				head = upper = [-t * 12 - t * t * 10, -t * 9 - t * t * 46];
+				lower = [0, -(Math.max(0, t - 0.45) ** 2) * 150];
+			} else if (demon.strike === "cross") {
+				// Quartered: each piece goes its own way.
+				head = fall(t, -18, 30);
+				upper = fall(t, 20, 16);
+				lower = fall(t, -12, 4);
+			} else {
+				whole = after <= 0; // blown apart: nothing left to draw
+			}
+			const cloth: RGB = [162, 152, 142];
+			const dark: RGB = [98, 90, 88];
+			if (whole) {
+				const low = place(personX + lower[0] * unit, ground - lower[1] * unit, unit);
+				const up = place(personX + upper[0] * unit, ground - upper[1] * unit, unit);
+				const top = place(personX + head[0] * unit, ground - head[1] * unit, unit);
+				for (const side of [-1, 1]) poly([low(side * 4, 0), low(side * 1, 0), low(side * 1, 11), low(side * 4, 11)], dark);
+				poly([low(-5, 10), low(5, 10), low(5, 16), low(-5, 16)], cloth);
+				poly([up(-5, 16), up(5, 16), up(5, 21), up(-5, 21)], cloth);
+				for (const side of [-1, 1]) stroke(...up(side * 5, 20), ...up(side * 8, 10), 2 * unit, cloth);
+				disc(...top(0, 25), 3.2 * unit, [196, 180, 166]);
+			}
+
+			// The blow itself, drawn while it lands and for a moment after.
+			const p = place(personX, ground, unit);
+			const steel: RGB = [255, 236, 214];
+			if (since >= CHARGE_S && after < 0.25) {
+				if (demon.strike === "hook") stroke(...p(0, -2), ...p(0, -2 + 36 * swing), Math.max(1, unit), steel);
+				else if (demon.strike === "sweep") stroke(...p(14, 22.5), ...p(14 - 28 * swing, 22.5), Math.max(1, unit), steel);
+				else if (demon.strike === "slash" || demon.strike === "cross") {
+					stroke(...p(9, 25), ...p(9 - 18 * swing, 25 - 14 * swing), Math.max(1, unit), steel);
+					if (demon.strike === "cross") stroke(...p(-9, 25), ...p(-9 + 18 * swing, 25 - 14 * swing), Math.max(1, unit), steel);
+				} else disc(...p(0, 16), 12 * unit * swing, after > 0.12 ? [255, 150, 40] : [255, 244, 210]);
+			}
+			// Blood (or, for a blast, fire and pieces) thrown from the wound, falling under gravity.
+			if (after > 0 && after < 1) {
+				const blast = demon.strike === "blast";
+				const wound: [number, number] = demon.strike === "sweep" ? [0, 22] : [0, 17];
+				for (let k = 0; k < (blast ? 60 : 38); k++) {
+					const angle = noise(k * 3.3 + seed) * Math.PI * (blast ? 2 : 1.1) - (blast ? 0 : 0.05);
+					const speed = (blast ? 30 : 16) + noise(k * 7.1 + seed) * (blast ? 60 : 44);
+					const x = wound[0] + Math.cos(angle) * speed * after;
+					const y = wound[1] + Math.sin(angle) * speed * after - 70 * after * after;
+					if (y < 0) continue;
+					const fade = 1 - after;
+					const color: RGB = blast
+						? mix([255, 230, 120], [200, 30, 20], Math.min(1, after * 1.6 + noise(k) * 0.3))
+						: [70 + 160 * fade, 12, 18];
+					dot(...p(x, y), color);
+					if (noise(k * 1.3) > 0.5) dot(p(x, y)[0] + 1, p(x, y)[1], color);
+				}
+				// A pool spreading where they stood.
+				if (!blast) for (let k = -8 * Math.min(1, after * 2); k <= 8 * Math.min(1, after * 2); k++) dot(...p(k, 0), [150, 12, 18]);
+			}
+			// The tool's name beside the demon's head, from the blow on.
+			if (since >= CHARGE_S && lunge < 0.5) {
+				const [labelX, labelY] = d(10, 44);
+				const row = Math.floor(labelY / 2);
+				[...`> ${demon.label}`].forEach((ch, i) => {
+					const col = Math.round(labelX) + i;
+					if (ch !== " " && row >= 0 && row < rows && col >= 0 && col < width) overlay.set(row * width + col, [ch, DAEMON_COLOR[demon.kind]]);
+				});
+			}
+		};
+
+		// The city's fate: the fuller the context, the worse things are there.
+		const stage = CITY_STAGES.filter((at) => fillNow >= at).length;
+		if (stage > 0 && scene.roofs.length > 1) {
+			const xs = scene.roofs.map((roof) => roof[0]);
+			const cityL = Math.min(...xs);
+			const span = Math.max(1, Math.max(...xs) - cityL);
+			const skyline = Math.min(...scene.roofs.map((roof) => roof[1]));
+			const line = (x0: number, y0: number, x1: number, y1: number, color: RGB) => stroke(x0, y0, x1, y1, 0.6, color);
+			// Stage 1 on: fires on the rooftops and smoke climbing from them, more with every stage.
+			scene.roofs.forEach(([rx, ry], k) => {
+				if (noise(k * 2.7 + 1) >= 0.14 * stage) return;
+				for (let j = -1; j <= 1; j++) {
+					const flick = noise(k * 3.7 + j + Math.floor(now * 14));
+					dot(rx + j, ry - flick * 2.5, [255, 110 + 110 * flick, 30]);
+				}
+				const plume = Math.min(ry - 1, 6 + stage * 4);
+				for (let h = 2; h < plume; h++) {
+					if (noise(Math.floor(now * 3 - h * 0.6) + k * 7.7 + h * 0.31) < 0.38) continue;
+					const x = rx + Math.sin(h * 0.35 + now * 1.3 + k) * (1 + h * 0.12) + h * 0.3;
+					const grey = mix([70, 60, 66], [26, 20, 28], h / plume);
+					dot(x, ry - h, grey);
+					dot(x + 1, ry - h, grey);
+				}
+			});
+			// Stage 2 on: bombs falling and going off.
+			for (let slot = 0; slot < Math.min(5, stage - 1); slot++) {
+				const period = 1.5 + noise(slot * 5.1) * 1.2;
+				const turn = Math.floor((now + slot * 0.7) / period);
+				const f = ((now + slot * 0.7) / period) % 1;
+				const x = cityL + noise(turn * 3.1 + slot * 17) * span;
+				const ground = skyline + 5;
+				if (f < 0.7) {
+					const y = (f / 0.7) * ground;
+					dot(x, y, [220, 220, 230]);
+					dot(x, y - 1, [120, 110, 120]);
+					dot(x, y - 2, [70, 60, 70]);
+				} else {
+					const boom = (f - 0.7) / 0.3;
+					disc(x, ground, 1 + boom * 4, boom < 0.35 ? [255, 250, 220] : mix([255, 170, 50], [120, 30, 24], boom));
+				}
+			}
+			// Stage 3 on: machines of war overhead, cutting across the city with beams.
+			for (let beam = 0; beam < Math.min(3, stage - 2); beam++) {
+				const fromX = cityL + span * (0.2 + 0.3 * beam) + Math.sin(now * 0.3 + beam) * span * 0.2;
+				const toX = cityL + (0.5 + 0.5 * Math.sin(now * (0.9 + beam * 0.4) + beam * 2)) * span;
+				const toY = skyline + 4;
+				line(fromX, 1, toX, toY, [120, 255, 236]);
+				dot(fromX, 1, [255, 255, 255]);
+				for (let k = 0; k < 4; k++) dot(toX + (noise(k + now * 30) - 0.5) * 5, toY - noise(k * 3 + now * 30) * 3, [255, 200, 90]);
+			}
+			// Stage 4 on: saucers over the rooftops, taking people up.
+			for (let ship = 0; ship < Math.min(3, stage - 3); ship++) {
+				const x = Math.round(cityL + span * (0.15 + 0.35 * ship) + Math.sin(now * 0.4 + ship * 2) * span * 0.12);
+				const y = Math.round(Math.max(4, skyline - 9 - ship * 4 + Math.sin(now * 0.8 + ship) * 1.5));
+				if (Math.sin(now * 0.7 + ship * 1.9) > 0.1) {
+					for (let h = 2; h < skyline + 6 - y; h++) {
+						const half = 1 + h * 0.22;
+						for (let dx = -Math.floor(half); dx <= half; dx++) if ((dx + h) % 2 === 0) dot(x + dx, y + h, [120, 255, 170]);
+					}
+				}
+				for (let dx = -4; dx <= 4; dx++) dot(x + dx, y, [150, 160, 172]);
+				for (let dx = -2; dx <= 2; dx++) dot(x + dx, y - 1, [196, 255, 210]);
+				dot(x, y - 2, [196, 255, 210]);
+				for (let dx = -3; dx <= 3; dx += 3) dot(x + dx, y + 1, Math.floor(now * 4 + dx) % 2 === 0 ? [255, 80, 200] : [80, 255, 170]);
+			}
+			// Stage 5 on: meteors.
+			for (let slot = 0; slot < (stage - 4) * 2 && stage >= 5; slot++) {
+				const period = 1.0 + noise(slot * 2.9) * 0.9;
+				const turn = Math.floor((now + slot * 0.43) / period);
+				const f = ((now + slot * 0.43) / period) % 1;
+				const x1 = cityL + noise(turn * 7.3 + slot * 5) * span;
+				const y1 = skyline + 5;
+				const x = x1 + (1 - f / 0.85) * 26;
+				const y = (f / 0.85) * y1;
+				if (f < 0.85) {
+					for (let k = 0; k < 7; k++) dot(x + k * 1.4, y - k * 1.2, k === 0 ? [255, 252, 224] : mix([255, 190, 70], [110, 30, 20], k / 7));
+				} else disc(x1, y1, 1 + ((f - 0.85) / 0.15) * 4, [255, 220, 150]);
+			}
+			// Stage 6: the bomb. A mushroom cloud stands over the city, and now and then the sky goes white.
+			if (stage >= 6) {
+				const cx = Math.round(cityL + span * 0.55);
+				const base = sky - 1;
+				const capY = Math.max(5, base - Math.min(sky * 0.7, 36));
+				for (let y = capY; y < base; y++) {
+					const half = 2 + Math.sin(y * 0.4 + now * 1.5) * 0.8 + (y > base - 5 ? (y - (base - 5)) * 1.2 : 0);
+					for (let dx = -Math.round(half); dx <= half; dx++) dot(cx + dx, y, mix([196, 96, 48], [84, 38, 34], Math.abs(dx) / (half + 1)));
+				}
+				for (let dy = -6; dy <= 4; dy++) {
+					const half = Math.sqrt(Math.max(0, 1 - (dy / 6.5) ** 2)) * (13 + Math.sin(now * 1.1 + dy) * 1.2);
+					for (let dx = -Math.round(half); dx <= half; dx++) {
+						const billow = noise(Math.floor((dx + 40) / 3) * 3.1 + Math.floor((dy + 9) / 2) * 7.7 + Math.floor(now * 2));
+						const core = 1 - Math.hypot(dx / 13, dy / 6.5);
+						dot(cx + dx, capY + dy, dy > 2 ? [92, 40, 36] : mix([150, 60, 40], [255, 214, 150], Math.max(0, core) * (0.6 + 0.4 * billow)));
+					}
+				}
+				const flash = 1 - ((now % 9) / 0.4);
+				if (flash > 0) {
+					for (let i = 0; i < pixels.length; i += 3) {
+						pixels[i] += (255 - pixels[i]) * flash * 0.6;
+						pixels[i + 1] += (244 - pixels[i + 1]) * flash * 0.6;
+						pixels[i + 2] += (224 - pixels[i + 2]) * flash * 0.6;
+					}
+				}
+			}
+		}
+
+		/**
+		 * A cutscene, `since` seconds in, on the `region` rows of painting above the editor. The
+		 * caption types itself out; the demon's drawing fades in and takes those rows over; it
+		 * kills the person in front of it; the drawing fades out. Returns where the body is, in
+		 * pixels, so that it can be carried on from there.
+		 */
+		const cutscene = (demon: (typeof demons)[number], since: number, region: number): [number, number] => {
+			const art = CUT_ART[demon.strike];
+			const artWidth = Math.max(...art.lines.map((artLine) => artLine.length));
+			const shown = Math.min(art.lines.length, region); // a drawing taller than the room keeps its top
+			const top = region - shown;
+			const left = Math.max(22, Math.min(width - artWidth - 1, Math.round(width * 0.62 - artWidth / 2)));
+			const fade = Math.max(0, Math.min(1, since / 0.35, (CUT_S - since) / 0.4));
+			const attack = since - CUT_ATTACK_S; // seconds since the attack began
+			const set = (col: number, row: number, ch: string, color: RGB) => {
+				if (ch === " " || row < 0 || row >= region || col < 0 || col >= width) return;
+				overlay.set(row * width + col, [ch, shade(color, fade)]);
+				cover.add(row);
+			};
+			// The demon. Heavy strokes burn brightest; its eyes light when it attacks.
+			for (let r = 0; r < shown; r++) {
+				[...art.lines[r]].forEach((ch, c) => {
+					const eye = attack > 0 && "o0O@".includes(ch);
+					const color: RGB = eye ? [255, 226, 110] : "MSW#%@".includes(ch) ? [255, 84, 62] : ";m*=IPpqVvl|/\\~_".includes(ch) ? [232, 46, 50] : [176, 30, 38];
+					set(left + c, top + r, ch, color);
+				});
+			}
+			// The caption: what the tool is doing, typed out along the top.
+			const caption = `> ${demon.label}${demon.detail ? ` ${demon.detail}` : ""}`.slice(0, Math.max(8, left - 4));
+			[...caption.slice(0, Math.ceil((since / 0.5) * caption.length))].forEach((ch, i) => set(2 + i, 0, ch, DAEMON_COLOR[demon.kind]));
+			cover.add(0);
+
+			// The person, standing to the demon's left.
+			const homeCol = Math.max(3, left - 15);
+			const homeRow = region - HUMAN.length;
+			let col = homeCol;
+			let row = homeRow;
+			const gone = new Set<string>(); // parts no longer on the body
+			const px = (c: number, r: number): [number, number] => [c, r * 2 + 1];
+			const anchors = (artRow: number, chars: string): Array<[number, number]> =>
+				artRow < shown ? [...art.lines[artRow]].flatMap((ch, c): Array<[number, number]> => (chars.includes(ch) ? [[left + c, top + artRow]] : [])) : [];
+			if (art.act === "lasers") {
+				// Two beams from her chest (from her eyes, if the drawing is cut off above it) to his head.
+				let from = anchors(23, "o");
+				if (from.length < 2) from = anchors(11, "o");
+				const head = px(col + 2, row + 1);
+				if (attack > 0 && attack < 0.9) {
+					for (const [c, r] of from.slice(0, 2)) {
+						const [x0, y0] = px(c, r);
+						stroke(x0, y0, head[0], head[1], 1.6, [255, 40, 40]);
+						stroke(x0, y0, head[0], head[1], 0.6, [255, 244, 232]);
+					}
+				}
+				if (attack > 0.45) {
+					gone.add("h"); // his head bursts
+					const burst = attack - 0.45;
+					if (burst < 1) {
+						for (let k = 0; k < 46; k++) {
+							const a = noise(k * 3.3 + demon.roof * 31) * Math.PI * 2;
+							const v = 8 + noise(k * 7.1) * 30;
+							dot(head[0] + Math.cos(a) * v * burst, head[1] + Math.sin(a) * v * burst + 30 * burst * burst, [90 + 150 * (1 - burst), 14, 20]);
+						}
+						for (let k = 0; k < 4; k++) dot(head[0] + (noise(k + now * 20) - 0.5) * 2, head[1] + 2 - noise(k * 5 + now * 20) * 6, [220, 18, 24]);
+					}
+				}
+			} else {
+				// Dragged to its mouth, eaten limb by limb, the limbs spat back out.
+				const mouthCol = left + art.mouth[0] - 2;
+				const mouthRow = Math.min(region - HUMAN.length, top + art.mouth[1] - 2);
+				const pull = Math.max(0, Math.min(1, attack / 0.5));
+				const eased = pull * pull * (3 - 2 * pull);
+				col = Math.round(homeCol + (mouthCol - homeCol) * eased);
+				row = Math.round(homeRow + (mouthRow - homeRow) * eased);
+				["a", "b", "c", "d"].forEach((part, n) => {
+					const bitten = attack - 0.55 - n * 0.17;
+					if (bitten < 0) return;
+					gone.add(part);
+					if (bitten < 0.12) for (let k = 0; k < 8; k++) dot(col + 2 + (noise(k + n * 9) - 0.5) * 6, row * 2 + 6 + (noise(k * 3 + n) - 0.5) * 6, [255, 40, 36]);
+					if (bitten < 0.8) {
+						// spat out: the limb tumbles away to the left
+						const flyCol = Math.round(col - 2 - bitten * (10 + n * 4));
+						const flyRow = Math.round(row + 2 - bitten * 6 + bitten * bitten * 14);
+						set(flyCol, flyRow, "/\\|/"[n], [214, 196, 180]);
+						dot(flyCol + 1, flyRow * 2 + 2, [200, 20, 26]);
+					}
+				});
+				const done = attack - 1.35;
+				if (done > 0) {
+					if (art.float) {
+						// Its eyes take hold of what is left and lift it away.
+						row = Math.round(row - done * 3.5);
+						col = Math.round(col - done * 6);
+						for (const [c, r] of [...anchors(12, "0"), ...anchors(15, "O")].slice(0, 2)) {
+							const [x0, y0] = px(c, r);
+							const [x1, y1] = px(col + 2, row + 2);
+							for (let k = -1; k <= 1; k++) stroke(x0, y0, x1 + k * 2, y1, 0.6, [255, 232, 130]);
+						}
+					} else {
+						row = Math.min(homeRow, Math.round(row + done * done * 14)); // dropped
+					}
+				}
+			}
+			HUMAN.forEach((humanLine, r) => {
+				[...humanLine].forEach((ch, c) => {
+					if (gone.has(HUMAN_PART[r][c])) return;
+					set(col + c, row + r, ch, HUMAN_PART[r][c] === "h" ? [236, 222, 204] : [206, 196, 186]);
+				});
+			});
+			for (let r = 0; r < HUMAN.length; r++) if (row + r >= 0 && row + r < region) cover.add(row + r);
+			return px(col + 2, Math.max(0, Math.min(region - 1, row + 2)));
+		};
+
+		// One kill for each tool the model uses. As a cutscene when there is room and none is
+		// already playing; otherwise up close in the foreground; in a short picture, as a distant
+		// strike on a rooftop. Then a devil carries the body to the crater.
+		closeUp = height >= CLOSEUP_MIN_PX;
+		const unit = Math.min(48, sky * 0.6) / DEMON_UNITS;
 		for (const demon of demons) {
-			const u = (now - demon.born) / demon.life;
-			if (u < 0 || u >= 1) continue;
-			const x = scene.mouthX + u ** 0.85 * (width - scene.mouthX + 16);
-			const room = Math.max(0, scene.mouthY - 2); // sky above the cave mouth
-			const y = scene.mouthY - Math.sin(Math.PI * u) * demon.arc * room + Math.sin(u * 9 + demon.wave) * 1.2;
+			if (scene.roofs.length === 0) break;
+			const cut = demon.cut && sceneRows >= CUT_MIN_ROWS;
+			const lead = cut ? CUT_S : closeUp ? CLOSEUP_S : STRIKE_S;
+			const stageX = Math.round(width * (0.4 + 0.3 * demon.roof));
+			const since = now - demon.born;
+			if (since < 0) continue;
+			if (cut && since < CUT_S) {
+				demon.from = cutscene(demon, since, sceneRows);
+				continue;
+			}
+			const [roofX, roofY] = cut
+				? (demon.from ?? [stageX, sky - 8])
+				: closeUp
+					? [stageX - 9 * unit, sky - 1 - Math.round(12 * unit)]
+					: scene.roofs[Math.floor(demon.roof * scene.roofs.length) % scene.roofs.length];
+			if (!cut && closeUp && since < CLOSEUP_S) {
+				kill(demon, since, stageX, sky - 1, unit);
+				continue;
+			}
+			if (!cut && since < STRIKE_S) {
+				// The strike, drawn out over its third of a second; each tool kills its own way.
+				const done = since / STRIKE_S;
+				const red: RGB = [255, 44, 36];
+				const reach = Math.ceil(1 + 5 * done);
+				if (demon.strike === "hook") {
+					for (let k = 0; k < reach; k++) dot(roofX, roofY - k, k === reach - 1 ? [255, 230, 200] : red);
+				} else if (demon.strike === "sweep") {
+					for (let k = -reach; k <= reach; k++) dot(roofX + k, roofY - 1, Math.abs(k) === reach ? [255, 230, 200] : red);
+				} else if (demon.strike === "slash" || demon.strike === "cross") {
+					for (let k = -reach + 2; k <= reach - 2; k++) {
+						dot(roofX + k, roofY - 2 - k * 0.6, red);
+						if (demon.strike === "cross") dot(roofX + k, roofY - 2 + k * 0.6, red);
+					}
+				} else {
+					for (let k = 0; k < 22; k++) {
+						const a = noise(k * 4.1 + demon.roof * 50) * Math.PI * 2;
+						const d = noise(k * 9.3 + Math.floor(now * 30)) * (1 + 5 * done);
+						dot(roofX + Math.cos(a) * d * 1.5, roofY - Math.abs(Math.sin(a)) * d, [255, 90 + 130 * noise(k * 2.2 + now * 20), 30]);
+					}
+				}
+				continue;
+			}
+			// What a blast set alight keeps burning on the rooftop for a moment after.
+			if (!cut && !closeUp && demon.strike === "blast" && since < STRIKE_S + 0.9) {
+				for (let k = 0; k < 5; k++) {
+					const flick = noise(k * 3.7 + Math.floor(now * 18));
+					dot(roofX - 2 + k, roofY - flick * 3, [255, 110 + 110 * flick, 30]);
+				}
+			}
+			const u = (since - lead) / demon.life;
+			if (u >= 1) continue;
+			const glide = u * u * (3 - 2 * u);
+			const x = roofX + (scene.craterX - roofX) * glide;
+			const room = Math.max(0, Math.min(roofY, scene.craterY) - 2); // sky above both ends
+			const y = roofY + (scene.craterY - 1 - roofY) * u - Math.sin(Math.PI * u) * demon.arc * room;
+			// Blood falls behind them.
+			for (let k = 0; k < 3; k++) {
+				const fall = (now * 16 + k * 2.3 + demon.roof * 9) % 5;
+				dot(x + 1 + k * 0.7 * (roofX > scene.craterX ? 1 : -1), y + 2 + fall, [190 - fall * 18, 18, 24]);
+			}
+			// "ψi read": the devil leads, the person hangs behind it, then the tool's name.
 			const row = Math.max(0, Math.min(rows - 1, Math.floor(y / 2)));
-			// "3f a9 c0 read▸": the bytes flicker, darkest furthest back.
-			const bytes = [0, 1, 2].map((i) => Math.floor(noise(Math.floor(now * 14) + i * 7.3 + demon.wave) * 256).toString(16).padStart(2, "0"));
-			const trail = `${bytes.join(" ")} `;
-			const text = `${trail}${demon.label}▸`;
-			const start = Math.round(x) - text.length;
-			[...text].forEach((ch, i) => {
-				const col = start + i;
-				if (ch === " " || col < 0 || col >= width) return;
-				const color = i < trail.length ? mix([70, 16, 22], [214, 64, 40], i / trail.length) : DAEMON_COLOR[demon.kind];
-				overlay.set(row * width + col, [ch, color]);
+			const col = Math.round(x);
+			const cells: Array<[string, RGB]> = [
+				[DEVIL, [255, 70, 50]],
+				[VICTIM, mix([232, 222, 206], [200, 28, 30], u)],
+				[" ", [0, 0, 0]],
+				...[...demon.label].map((ch): [string, RGB] => [ch, shade(DAEMON_COLOR[demon.kind], 0.55)]),
+			];
+			cells.forEach(([ch, color], i) => {
+				if (ch !== " " && col + i >= 0 && col + i < width) overlay.set(row * width + col + i, [ch, color]);
 			});
 		}
 		if (eclipseStart === undefined || height < ECLIPSE_SUN_PX * 2 + 4) return pixels;
@@ -1608,7 +2249,7 @@ function createScene(
 		// One picture for the dock and the painted rows of transcript above it.
 		dockRows = rows;
 		const pixels = picture(width, rise + rows);
-		latest = { width, rows: rise + rows, pixels, overlay };
+		latest = { width, rows: rise + rows, pixels, overlay, cover };
 		const letters = overlay;
 		const painted = new Map<Renderable, string[]>();
 		let above = rise;
@@ -1712,28 +2353,15 @@ function createScene(
 					}
 				}
 			}
-			// While a prompt is being answered, climb to the line it sits on (and the blank line above it).
-			let goal = 0;
+			// While the model is working (thinking, using tools) the painting fills the screen to the
+			// top. Once the answer itself starts to arrive it sinks, and it is down when the run ends.
 			const how = mode();
-			if (how === "full") {
-				goal = dockTop; // the whole conversation, always
-			} else if (how === "rise" && working) {
-				goal = RISE_MAX;
-				if (promptKey) {
-					for (let row = dockTop - 1; row >= Math.max(0, dockTop - RISE_MAX); row--) {
-						const text = composed[row].replace(/\x1b\[[0-9;]*m/g, "").trim();
-						if (text.startsWith(promptKey)) {
-							goal = dockTop - row + 1;
-							break;
-						}
-					}
-				}
-			}
-			riseGoal = Math.max(0, Math.min(goal, how === "full" ? dockTop : RISE_MAX, dockTop));
+			const goal = how === "full" || (how === "rise" && working && !answering) ? dockTop : 0;
+			riseGoal = Math.max(0, goal);
 			if (rise === 0) return composed;
 			const painted = Math.min(rise, dockTop);
 			if (!(latest && latest.width === width && latest.rows === rise + dockRows)) {
-				latest = { width, rows: rise + dockRows, pixels: picture(width, rise + dockRows), overlay };
+				latest = { width, rows: rise + dockRows, pixels: picture(width, rise + dockRows), overlay, cover };
 			}
 			const pixels = latest.pixels;
 			const letters = latest.overlay;
@@ -1741,7 +2369,9 @@ function createScene(
 			for (let n = 0; n < painted; n++) {
 				const row = dockTop - painted + n;
 				if (/\x1b_G|\x1b\]1337;/.test(result[row])) continue; // an inline image
-				result[row] = paintBehind(result[row], width, pixels, rise - painted + n, MESSAGE_TINT, letters);
+				// Rows a cutscene has taken over show the cutscene alone, for as long as it lasts.
+				const at = rise - painted + n;
+				result[row] = paintBehind(latest.cover.has(at) ? "" : result[row], width, pixels, at, MESSAGE_TINT, letters);
 			}
 			return result;
 		};
@@ -1762,7 +2392,7 @@ function createScene(
 		if (rise < riseGoal) {
 			rise = Math.min(riseGoal, rise + RISE_STEP);
 			if (on) tui.requestRender();
-		} else if (rise > riseGoal && ++riseTicks >= RISE_FALL_TICKS) {
+		} else if (rise > riseGoal && ++riseTicks >= (working ? RISE_FALL_TICKS : RISE_DROP_TICKS)) {
 			riseTicks = 0;
 			rise -= 1;
 			if (on) tui.requestRender();
@@ -1771,16 +2401,19 @@ function createScene(
 		if (!on) return;
 		count();
 		const now = (performance.now() - started) / 1000;
-		flocks = flocks.filter((bat) => (now - bat.born) * bat.speed < 1);
-		demons = demons.filter((demon) => now - demon.born < demon.life);
+		// A person reaching the crater makes it flare, like a thrown line does.
+		const leadOf = (demon: (typeof demons)[number]) =>
+			demon.cut && sceneRows >= CUT_MIN_ROWS ? CUT_S : closeUp ? CLOSEUP_S : STRIKE_S;
+		if (demons.some((demon) => now - demon.born >= leadOf(demon) + demon.life)) craterHot = now;
+		demons = demons.filter((demon) => now - demon.born < leadOf(demon) + demon.life);
 		if (thrown.some((piece) => now - piece.born >= THROW_S)) craterHot = now;
 		thrown = thrown.filter((piece) => now - piece.born < THROW_S);
 		devils = devils.filter((devil) => now - devil.born < DEVIL_S);
 		if (
 			eclipseStart !== undefined ||
 			wanted > 0 ||
-			flocks.length > 0 ||
 			demons.length > 0 ||
+			CITY_STAGES[0] <= fillNow ||
 			thrown.length > 0 ||
 			devils.length > 0 ||
 			now - craterHot < 0.7 ||
@@ -1804,50 +2437,43 @@ function createScene(
 		bandLines() {
 			return on && band && bandOpen && !dialogOpen() ? new Array<string>(bandRows).fill(" ") : [];
 		},
-		work(active: boolean, prompt?: string) {
+		work(active: boolean) {
+			if (active && !working) answering = false;
 			working = active;
-			if (prompt !== undefined) promptKey = (prompt.trim().split("\n")[0] ?? "").trim().slice(0, 24);
 			if (!active) riseGoal = 0;
+			if (on) tui.requestRender();
+		},
+		answer(active: boolean) {
+			if (answering === active) return;
+			answering = active;
 			if (on) tui.requestRender();
 		},
 		refresh() {
 			// A smaller size applies at once rather than sinking down from wherever it was.
 			if (mode() === "minimal") rise = 0;
-			else if (mode() === "rise") rise = Math.min(rise, RISE_MAX);
 			frame = undefined;
 			backdrops.clear();
 			if (on) tui.requestRender();
 		},
-		demon(label: string, kind: DemonKind) {
+		demon(label: string, kind: DemonKind, strike: Strike, detail = "") {
 			if (demons.length >= DAEMON_MAX) return;
 			const now = (performance.now() - started) / 1000;
-			// Each sets out a moment after the one before, on its own arc: some skim the ground, some go high.
+			// Each strikes a moment after the one before, on a rooftop of its own, and takes its own
+			// arc over to the crater: some low across the plain, some high through the sky.
 			const last = demons.length > 0 ? demons[demons.length - 1].born : 0;
 			demons.push({
 				label,
+				detail,
 				kind,
-				born: Math.max(now, last + 0.18),
+				strike,
+				// One cutscene at a time: a tool called while one is playing or waiting gets the quick kill.
+				cut: sceneRows >= CUT_MIN_ROWS && !demons.some((other) => other.cut && now - other.born < CUT_S),
+				// Up close they take turns, closing up the gap only when many are waiting.
+				born: Math.max(now, last + (closeUp ? (last - now > 3 ? 0.4 : 0.9) : 0.22)),
 				life: DAEMON_MIN_S + Math.random() * (DAEMON_MAX_S - DAEMON_MIN_S),
-				arc: Math.random() ** 1.5 * 0.95,
-				wave: Math.random() * 100,
+				arc: 0.15 + Math.random() ** 1.5 * 0.8,
+				roof: Math.random(),
 			});
-			if (on) tui.requestRender();
-		},
-		flock(size: number) {
-			// A group flies together: one speed and height for all, a little scatter in each.
-			const now = (performance.now() - started) / 1000;
-			const speed = (0.9 + Math.random() * 0.5) / BAT_CYCLE_S;
-			const lift = 0.3 + Math.random() * 0.7;
-			const phase = Math.random() * Math.PI * 2;
-			for (let i = 0; i < size && flocks.length < FLOCK_MAX; i++) {
-				flocks.push({
-					speed: speed * (0.97 + Math.random() * 0.06),
-					phase: phase + Math.random() * 0.8,
-					lift: Math.min(1, lift + (Math.random() - 0.5) * 0.18),
-					big: i % 3 === 0,
-					born: now + Math.random() * 0.5,
-				});
-			}
 			if (on) tui.requestRender();
 		},
 		eclipse(active: boolean) {
@@ -1912,9 +2538,12 @@ export default function (pi: ExtensionAPI) {
 			scene?.dispose();
 			scene = createScene(tui as unknown as Parameters<typeof createScene>[0], () => {
 				try {
-					return ctx.getContextUsage()?.tokens ?? 0;
+					const used = ctx.getContextUsage();
+					const tokens = used?.tokens ?? 0;
+					const window = used?.contextWindow ?? 0;
+					return { tokens, fill: window > 0 ? Math.min(1, tokens / window) : 0 };
 				} catch {
-					return 0;
+					return { tokens: 0, fill: 0 };
 				}
 			}, openAtTop, () => {
 				// "/" followed by the start of a command name, nothing chosen yet.
@@ -2128,13 +2757,25 @@ export default function (pi: ExtensionAPI) {
 					hint: palette.dim,
 				};
 			};
+
+			// The version line: the logo and version on the left, the selected model filling the
+			// right, so on this face the model is still there to be seen.
+			const titleLine = (width: number): PanelLine => {
+				const head: PanelLine = [["title", "π  pi"], ["dim", `  v${VERSION}`]];
+				const used = head.reduce((n, [, text]) => n + [...text].length, 0);
+				const room = width - used - 2;
+				if (!info.model || room < 6) return head;
+				const model = fitSegments([["accent", info.model]], room);
+				const taken = model.reduce((n, [, text]) => n + [...text].length, 0);
+				return [...head, ["dim", " ".repeat(width - used - taken)], ...model];
+			};
 			const radar = (width: number): string[] | undefined => {
 				if (face !== 1 || !reading || !shown) return undefined;
 				const labels = SPOKES.map((spoke) => ({ name: spoke.name, value: spoke.value(reading as Reading) }));
 				const chart = radarLines(width, shown, labels, radarColors(), fullscreen);
 				if (chart) {
 					// The same title and rule as the tree face, on the same rows.
-					chart[TITLE_ROW] = styled(ctx.ui.theme, [["title", "π  pi"], ["dim", `  v${VERSION}`]]);
+					chart[TITLE_ROW] = styled(ctx.ui.theme, titleLine(width));
 					chart[TITLE_ROW + 1] = styled(ctx.ui.theme, [["dim", "─".repeat(width)]]);
 				}
 				return chart;
@@ -2279,35 +2920,29 @@ export default function (pi: ExtensionAPI) {
 	pi.on("before_agent_start", async (event) => {
 		control?.busy();
 		scene?.followEnd();
-		scene?.work(true, "prompt" in event ? event.prompt : "");
+		scene?.work(true);
 	});
 	pi.on("agent_start", async () => {
 		control?.busy();
 		scene?.followEnd();
 		scene?.work(true);
 	});
-	// Bats leave in groups as the model thinks: one group when a stretch of thinking starts and
-	// another for every FLOCK_EVERY characters of it, each sized by the thinking level.
-	let thought = 0;
 	pi.on("message_update", async (event) => {
-		const update = event.assistantMessageEvent;
-		if (update?.type !== "thinking_start" && update?.type !== "thinking_delta") return;
-		const size = FLOCK_SIZE[String(pi.getThinkingLevel())] ?? 5;
-		if (update.type === "thinking_start") {
-			thought = 0;
-			scene?.flock(size);
-			return;
-		}
-		thought += update.delta?.length ?? 0;
-		if (thought >= FLOCK_EVERY) {
-			thought -= FLOCK_EVERY;
-			scene?.flock(size);
-		}
+		const kind = event.assistantMessageEvent?.type;
+		// The painting starts to sink when the answer's own text arrives, and rises again if the
+		// model goes back to thinking.
+		if (kind === "text_start" || kind === "text_delta") scene?.answer(true);
+		else if (kind === "thinking_start" || kind === "thinking_delta") scene?.answer(false);
 	});
-	// A daemon is fired from the cave for each tool the model uses, tagged with the tool's name.
+	// For each tool the model uses, a devil takes someone from the city, tagged with the tool's name.
 	pi.on("tool_execution_start", async (event) => {
-		const { label, kind } = demonFor(event.toolName);
-		scene?.demon(label, kind);
+		const { label, kind, strike } = demonFor(event.toolName);
+		// What it is working on, for the cutscene's caption: a file, a command, a pattern.
+		const args = (event.args ?? {}) as Record<string, unknown>;
+		const what = [args.path, args.file_path, args.command, args.pattern, args.query, args.url].find((v) => typeof v === "string");
+		const detail = String(what ?? "").replace(/\s+/g, " ").trim();
+		scene?.demon(label, kind, strike, detail.length > 60 ? `${detail.slice(0, 59)}…` : detail);
+		scene?.answer(false); // using a tool is work: back up to the top
 	});
 	pi.on("agent_end", async () => scene?.work(false));
 	pi.on("user_bash", async () => {

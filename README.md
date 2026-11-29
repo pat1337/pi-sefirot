@@ -23,10 +23,24 @@ ASCII.
 
 **A volcano behind the chat bar** (figures face)
 
-- Bats leave the cave as the conversation uses tokens, and in groups while the model thinks.
-- Every tool the model uses fires a tagged streak out of the cave: `4f a6 19 read▸`.
-- When a prompt is sent the painting rises behind the conversation, then sinks back when
-  the answer is complete.
+- **It moves with the model.** Small at rest, it fills the screen while the model thinks or
+  uses tools, and sinks back as the answer arrives.
+- **Bats measure the context.** None before the first prompt, a few early on, a swarm
+  pouring out of the cave as the context window nears full.
+- **The city pays for it.** On the horizon is a city, and the fuller the context gets the
+  worse things go there: smoke and fires, then bombing, then beams from machines overhead,
+  saucers taking people up, meteors, and at the end a mushroom cloud.
+- **Every tool call is a kill.** A caption says what the tool is doing, a demon takes over
+  the screen and kills the person standing in front of it, and a devil carries the body to
+  the crater. Each tool has its demon:
+
+  | Tool | Demon | How |
+  |---|---|---|
+  | read, ls | a demoness | beams from her chest; the head bursts |
+  | grep, find | a winged fiend | eats the limbs, spits them out, lifts the body away with its eyes |
+  | write, edit | an imp | eats the limbs and drops what is left |
+  | bash and the rest | a dragon | the same, larger |
+
 - Lines that scroll off the top of the screen are seized by devils and thrown into the
   crater.
 - Typing a `/` command raises the sky and plays a solar eclipse.
@@ -60,7 +74,7 @@ Update with `pi update --extensions`, remove with `pi remove git:github.com/pat1
 | Command | Does |
 |---|---|
 | `/sefirot` | Flip the coin |
-| `/hell [minimal\|rise\|full]` | How much of the screen the volcano takes; no argument steps to the next size |
+| `/hell [minimal\|rise\|full]` | How much of the screen the volcano takes: only the chat bar, rising while the model works (the default), or always the whole conversation. No argument steps to the next |
 | `/builtin-header` | Bring back Pi's own header for this session |
 | `/slash-show` | Turn the pictures beside the command list off or on |
 | `/model-balls` | Turn the balls beside the model picker off or on |
@@ -107,11 +121,19 @@ skills/pi-animations/           notes and a test script for whoever works on the
 
 Each extension's opening comment describes what it does and lists its settings.
 
+## Working on it
+
+Clone the repository, change the files, and point Pi at your clone with
+`pi install /path/to/pi-sefirot` to try them. If you instead edit the files loose in
+`~/.pi/agent/`, `scripts/sync-from-agent.sh` copies them back into the clone, ready to
+commit.
+
 ## Credits
 
 Some of the drawings are adapted from other people's work; see
-[THIRD_PARTY.md](THIRD_PARTY.md). In particular the two figures on the coin are by an
-unknown artist and are not covered by this project's licence.
+[THIRD_PARTY.md](THIRD_PARTY.md). In particular the two figures on the coin and the four
+demons of the cutscenes are ASCII art by other people, signed where the artist signed, and
+are not covered by this project's licence.
 
 ## Licence
 

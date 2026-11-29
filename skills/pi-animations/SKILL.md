@@ -1,6 +1,6 @@
 ---
 name: pi-animations
-description: Change or debug the pi-sefirot animated interface for Pi - the Tree of Life / devil header coin, the volcano painting behind the chat bar (bats, tool daemons, devils, eclipse), the pictures beside the slash command list (eclipse, heart, bouncing balls, fractal tree), and the sefirot and hell themes. Use before editing sefirot-header.ts, slash-show.ts, model-balls.ts or maintenance-bay.ts, and whenever the user says an animation looks wrong, is in the wrong place, or glitches.
+description: Change or debug the pi-sefirot animated interface for Pi - the Tree of Life / devil header coin, the volcano painting behind the chat bar (bats, tool daemons, devils, eclipse), the pictures beside the slash command list (eclipse, heart, bouncing balls, fractal tree), and the sefirot and hell themes. Use before editing sefirot-header.ts, slash-show.ts or maintenance-bay.ts, and whenever the user says an animation looks wrong, is in the wrong place, or glitches.
 ---
 
 # Pi animations
@@ -33,8 +33,9 @@ that must not be broken, and how to test a change without touching the real conf
 | Themes | `themes/sefirot.json`, `themes/hell.json` | `references/header-coin.md` |
 | How the extensions hook into Pi | — | `references/pi-hooks.md` |
 
-Paths are relative to the root of the pi-sefirot package, three directories above this
-file. Pi keeps an installed package under its agent directory; run `pi list` to see where.
+Paths are relative to the root of the pi-sefirot package (three directories above this
+file) when it is installed as a package, and to `~/.pi/agent/` when the files are installed
+loose there.
 
 Commands: `/sefirot` flips the coin. `/hell [minimal|rise|full]` sets the painting's size
 (saved in `~/.pi/agent/sefirot-header.json`). `/builtin-header` restores Pi's header.
@@ -62,7 +63,10 @@ Painting (figures face)
   in the single spaces between words.
 - Message and tool blocks must not cut the painting into strips; the selected item in a
   menu must stay solid.
-- Creatures are text and pixels in a terminal-hacker style. No cute sprites.
+- Nothing cute or cartoonish. Tiny far-off sprites were rejected twice. A tool call is a
+  cutscene: a big ASCII demon takes the scene and kills the person in front of it, with a
+  caption saying what the tool is doing. Bats mean context fill and nothing else, and the
+  city on the horizon gets worse as the context fills.
 
 Slash-list pictures
 - Exactly as tall as the list, row for row.

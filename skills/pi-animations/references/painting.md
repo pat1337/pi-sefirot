@@ -20,23 +20,42 @@ Figures face only.
 
 ## What moves
 
-| Thing | Where it starts | Trigger |
+| Thing | Where | Trigger |
 |---|---|---|
-| Steady bats | cave mouth | context tokens: `sqrt(tokens / TOKENS_PER_BAT_SQUARED)`, none at zero |
-| Bat groups (`flock`) | cave mouth | `thinking_start`, then every `FLOCK_EVERY` chars of thinking; size from `FLOCK_SIZE` |
-| Tool daemons (`demon`) | cave mouth | `tool_execution_start`; text like `4f a6 19 write▸`, colour by kind (`demonFor`) |
-| Devils and thrown lines | top of the screen | the transcript scrolls while following; `ψ` flashes and fragments fall into the crater |
-| Crater flare | crater | a thrown fragment lands |
+| Bats | out of the cave | how full the context is: none at zero tokens, `BAT_FEW` early, up to `BAT_MAX` at full (`fill ** BAT_CURVE`). This is their only trigger |
+| The city's fate | the skyline on the horizon | also the context fill, in stages (`CITY_STAGES`), each adding to the last: smoke and fires, bombs, laser beams from above, saucers with tractor beams, meteors, and finally a mushroom cloud with a white flash. Buildings are knocked down as it goes (`ruin` in `paintBackdrop`) |
+| Cutscene | the whole painting above the editor | `tool_execution_start`, when at least `CUT_MIN_ROWS` rows are painted and no other cutscene is playing. A caption types out what the tool is doing; a demon's ASCII drawing (`CUT_ART`) takes those rows over (`cover`: the conversation text there is not drawn while it lasts); it kills the person in front of it; then it fades |
+| Quick kill | foreground, or a rooftop | a tool call that does not get a cutscene: a pixel close-up (`kill`) in a picture at least `CLOSEUP_MIN_PX` tall, else a small strike on a rooftop |
+| Devil with the body | to the crater | follows any of the above: `ψi read` flies an arc to the crater, dripping blood, and the crater flares when it lands |
+| Devils and thrown lines | top of the screen | the transcript scrolls while following; `ψ` flashes and fragments of the line fall into the crater |
 | Eclipse | sky | editor text matches `/name` with nothing chosen yet |
+
+Which demon a tool gets (`demonFor` gives the strike, `CUT_ART` the drawing):
+
+| Tool | Demon | What it does |
+|---|---|---|
+| read, ls | the demoness (`ART_SUCCUBUS`) | beams from her chest; the person's head bursts |
+| grep, find | the winged fiend (`ART_FIEND`) | eats the limbs, spits them out, lifts the body away with its eyes |
+| write, edit | the imp (`ART_IMP`) | eats the limbs, spits them out, drops the body |
+| bash and the rest | the dragon (`ART_DRAGON`) | the same, from the dragon |
+
+The drawings are other people's ASCII art; their signatures stay in the art.
+
+The city is part of the backdrop (`cityHeights`, `roofs` in `paintBackdrop`): a skyline on
+the horizon to the right of the volcano, with a few lit windows. It scales with the picture
+like everything else.
 
 ## Size and position
 
 `mode()` is the `/hell` setting.
 
 - `minimal`: only behind the dock (status row, chat bar, footer).
-- `rise`: at rest as minimal. `work(true, prompt)` on `before_agent_start` makes it climb
-  to the screen row where the prompt's first line is found (up to `RISE_MAX`); `work(false)`
-  on `agent_end` lets it sink one row every `RISE_FALL_TICKS` frames.
+- `rise`: at rest as minimal. While the model is working it fills the screen to the top:
+  `work(true)` on `before_agent_start`, and `answer(false)` on `thinking_start` and
+  `tool_execution_start`. When the answer's own text arrives (`answer(true)` on
+  `text_delta`) it sinks one row every `RISE_FALL_TICKS` frames, and rises again if the
+  model goes back to thinking or a tool. `work(false)` on `agent_end` drops the rest quickly
+  (`RISE_DROP_TICKS`).
 - `full`: behind the whole conversation; taller volcano, bats over the full height.
 
 `rise` is the number of transcript rows painted above the dock. The dock rows are painted
@@ -55,5 +74,5 @@ in `dockFrame`; the transcript rows are painted in the wrapped
 
 ## Tuning
 
-All constants are at the top of the section: `RISE_*`, `FLOCK_*`, `DAEMON_*`, `THROW_*`,
+All constants are at the top of the section: `RISE_*`, `BAT_*`, `CITY_STAGES`, `CUT_*`, `STRIKE_S`, `CLOSEUP_*`, `CHARGE_S`, `SWING_S`, `LUNGE_S`, `DAEMON_*`, `THROW_*`,
 `ECLIPSE_*`, `BAT_*`, `MOUNTAIN_PX`, `SKY`, `TEXT_SCRIM`.

@@ -38,7 +38,9 @@ art, and below 61 columns only the text shows.
 - **Figures face** (`radarLines`): a six-point load shape with no frame. One solid shape
   that grows toward each label (CPU, NET down, NET up, MEM, DISK W, DISK R), dark red at
   the centre and yellow where a reading nears its limit. Readings come from `/proc`
-  (`createSampler`); rates use a log scale (`NET_CEILING`, `DISK_CEILING`).
+  (`createSampler`); rates use a log scale (`NET_CEILING`, `DISK_CEILING`). The title row
+  carries the selected model (`titleLine`) right-aligned after `π  pi  v…`, cut with an
+  ellipsis when the panel is too narrow for it; it is dropped below ~6 cells of room.
 
 Title on `TITLE_ROW`, rule below it, hint on `HINT_ROW`, on both faces.
 

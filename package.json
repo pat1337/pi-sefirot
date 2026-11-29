@@ -1,6 +1,6 @@
 {
   "name": "pi-sefirot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "An animated interface for the Pi coding agent: a Tree of Life / devil coin for a header, a volcano painting behind the chat bar, and pictures beside the command list.",
   "keywords": ["pi-package", "pi-extension", "pi-theme", "pi-skill", "ascii-art", "tui"],
   "license": "MIT",
