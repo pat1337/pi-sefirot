@@ -22,7 +22,7 @@ restores Pi's own. Both extensions undo their wraps on `session_shutdown`.
 | Wrapped | By | Why |
 |---|---|---|
 | `render` of each container in `tui.children.slice(1)` (pending, status, widgets, editor, widgets, footer) | sefirot-header | paint behind the dock |
-| `tui.compositeScrollToEndIndicator(screen, layout, width)` | sefirot-header | read the scroll state, paint transcript rows, see lines scroll off |
+| `tui.compositeScrollToEndIndicator(screen, layout, width)` | sefirot-header | read the scroll state, paint transcript rows, see lines scroll off; clear the `scrollToEndIndicator` option for the start-page frame |
 | the editor's `render` | slash-show | draw a picture beside the command list |
 
 Also read, not wrapped: `tui.children[0]` is the transcript document;
@@ -32,6 +32,11 @@ Also read, not wrapped: `tui.children[0]` is the transcript document;
 
 If a Pi update changes any of this, the code is written to skip drawing rather than throw.
 Symptom: a painting or picture silently stops appearing.
+
+The `tui` handed to `setHeader` is a `Proxy` whose target is an empty object: reads and
+assignments are forwarded to the live renderer, but `delete` and `Object.hasOwn` act on the
+empty target. So a wrapped method is undone by assigning over it and restored by assigning
+the saved method back; `delete tui.x` or `Object.hasOwn(tui, "x")` never sees the renderer.
 
 ## Rendering facts
 

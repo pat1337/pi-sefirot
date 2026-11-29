@@ -7,6 +7,7 @@
  *   Tree face     info panel (model, hardware, tools, extensions), the theme you chose
  *   Figures face  live six-point shape of the machine's load (CPU, memory, network, disk),
  *                 the "hell" theme. The selected model sits on the version line above it.
+ *                 Network and disk come from /proc, so on Windows those two spokes read "—".
  *
  * On the figures face a painting of a volcano at dusk sits behind the editor and the footer.
  * While the model is thinking or using tools it rises to fill the screen to the top; when
@@ -16,9 +17,20 @@
  * strikes a rooftop, lifts a person off it and carries them to the crater. Lines that scroll off the top of
  * the screen are hurled into the crater by devils (nothing is lost: the transcript has only
  * scrolled). While a slash command is being typed the sky rises and a solar eclipse plays.
+ * When there is room, a tool call opens as a cutscene instead: the picture cuts to black and a
+ * big braille demon takes the scene, captioned with the tool it is about to run.
+ *
+ * A conversation is a life for the tree on this face. A tide of light rises through the paths as
+ * the context fills, reaching each sefirah in turn from Malkuth up to Keter; sparks of thought
+ * run down the side pillars while the model thinks and down the middle pillar while it answers;
+ * every tool sends a spark from its sefirah down to Malkuth, which leaves a ring of light and
+ * keeps a little more brightness for every finished turn. Nothing moves on its own: the tide is
+ * the context window, the sparks are the model's own stream, and an idle session is still.
  *
  * A new session opens scrolled to the top of the header (fullscreen mode), and goes back to
- * following the newest message when the first prompt is sent.
+ * following the newest message when the first prompt is sent. While the start page is showing,
+ * pi's "jump to latest message" marker stays hidden: there is nothing below it yet, and it would
+ * be drawn on the header art. It comes back with the first prompt.
  *
  * In fullscreen mode, click the art to flip it, or drag to turn it by hand and
  * throw it; it spins, slows, and falls onto a face. `/sefirot` flips it from the
@@ -37,7 +49,7 @@
  */
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { cpus, homedir, release, totalmem, type } from "node:os";
+import { cpus, freemem, homedir, release, totalmem, type } from "node:os";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
@@ -85,6 +97,14 @@ const PATH_LIGHT = 0.62; // paths are drawn dimmer than the names they join
 const IVORY: RGB = [226, 220, 204];
 const ASH: RGB = [140, 130, 112];
 const DEVIL_RED: RGB = [228, 30, 38];
+// The tree's own life. A tide of light rises through the paths as the context fills; sparks run
+// down them while the model thinks and answers. Moonlight at the roots, lamplight when the
+// window is nearly full.
+const MOONLIGHT: RGB = [186, 208, 255];
+const LAMPLIGHT: RGB = [255, 202, 132];
+const THOUGHT_INK: RGB = [176, 198, 255];
+const ANSWER_INK: RGB = [255, 242, 210];
+const SETTLE_INK: RGB = [255, 224, 168];
 
 /** Theme colors the figures fade into: the accent, then the footer's dim text. */
 interface Palette {
@@ -179,6 +199,30 @@ const PATHS: Array<[number, number]> = [
 	[6, 8], [7, 8], [5, 8], [6, 9], [7, 9], [8, 9],
 ];
 
+// ── The tree's life ──────────────────────────────────────────────────────────
+// A conversation is a life for this tree. Light rises through the paths as the context fills,
+// thoughts run down them while the model works, and every tool leaves a little light at Malkuth,
+// which keeps a share of every finished turn. Nothing moves without something causing it.
+const TREE_FRAME_MS = 90; // ~11 fps, only while something is moving
+const THOUGHT_S = 1.6; // a thought takes this long to run its route
+const THOUGHT_EVERY = 240; // ms between thoughts while the model is thinking or answering
+const TOOL_S = 1.1; // a tool's spark runs to the world faster than a thought
+const SETTLE_S = 2.6; // the closing thought of a finished turn is slower
+const SEAL_S = 8; // seconds for a tool's light at Malkuth to fade
+const FILL_SAMPLE_MS = 2000; // asking pi for the context size walks the session
+const THOUGHT_ROUTES: Record<"think" | "answer", number[][]> = {
+	think: [[1, 3, 5], [2, 4, 5]], // the two side pillars, meeting at the heart
+	answer: [[0, 5, 8, 9]], // the middle pillar: crown to kingdom
+};
+// Where a tool's effect enters the tree, and how it runs down to the world.
+const TOOL_ROUTES: Record<Strike, number[]> = {
+	hook: [1, 3, 6, 8, 9], // read, ls: understanding, judgment, splendor, foundation, kingdom
+	sweep: [2, 4, 7, 9], // grep, find: wisdom, kindness, endurance
+	slash: [4, 7, 8, 9], // write: kindness, endurance, foundation
+	cross: [4, 7, 8, 9], // edit
+	blast: [3, 6, 8, 9], // bash and the rest: strength, splendor, foundation
+};
+
 // ── Cell grid ────────────────────────────────────────────────────────────────
 interface Grid {
 	ch: string[];
@@ -266,14 +310,39 @@ const FIGURE_DOTS = (() => {
 })();
 
 /** The tree turned so that its width is `c` of full (1 = facing, 0 = edge-on). */
-function treeGrid(c: number): Grid {
+/**
+ * What the conversation adds to the tree. Nothing here moves on its own: the tide follows the
+ * context window, sparks follow the model's own stream, and the light at Malkuth is left by the
+ * tools it used.
+ */
+interface TreeLife {
+	fill: number; // 0..1 of the context window: how far up the paths the tide has risen
+	turns: number; // finished turns this session: Malkuth keeps their light
+	sparks: Array<{ route: number[]; at: number; ms: number; color: RGB }>; // `at` runs 0..1 along the route
+	seal: number; // 0..1 heat of the freshest delivery at Malkuth
+}
+
+function treeGrid(c: number, life?: TreeLife): Grid {
 	const grid = newGrid();
 	const light = 0.4 + 0.6 * c;
 	const x = (s: Sefirah) => AXIS + s.dx * c;
+	// Dot rows run top to bottom; the tide starts at the roots and climbs toward the crown.
+	const fill = Math.max(0, Math.min(1, life?.fill ?? 0));
+	const tideRow = DH - 6 - fill * (DH - 16);
+	const tideInk = mix(MOONLIGHT, LAMPLIGHT, fill);
 
 	// Each path runs from the color of one sefirah to the color of the other.
 	const dots = new Uint8Array(DW * DH);
 	const tint = new Float32Array(W * H * 4); // summed r, g, b and sample count per cell
+	const drop = (px: number, py: number, color: RGB, weight = 1) => {
+		if (px < 0 || px >= DW || py < 0 || py >= DH) return;
+		dots[py * DW + px] = 1;
+		const cell = ((py >> 2) * W + (px >> 1)) * 4;
+		tint[cell] += color[0] * weight;
+		tint[cell + 1] += color[1] * weight;
+		tint[cell + 2] += color[2] * weight;
+		tint[cell + 3] += weight;
+	};
 	for (const [a, b] of PATHS) {
 		const from = SEFIROT[a];
 		const to = SEFIROT[b];
@@ -285,14 +354,42 @@ function treeGrid(c: number): Grid {
 		for (let i = 0; i <= steps; i++) {
 			const px = Math.round(x0 + ((x1 - x0) * i) / steps);
 			const py = Math.round(y0 + ((y1 - y0) * i) / steps);
-			if (px < 0 || px >= DW || py < 0 || py >= DH) continue;
-			dots[py * DW + px] = 1;
-			const color = mix(from.color, to.color, i / steps);
-			const cell = ((py >> 2) * W + (px >> 1)) * 4;
-			tint[cell] += color[0];
-			tint[cell + 1] += color[1];
-			tint[cell + 2] += color[2];
-			tint[cell + 3] += 1;
+			let color = mix(from.color, to.color, i / steps);
+			// The tide: paths below the waterline carry its light, fading out over a few dots.
+			const under = Math.max(0, Math.min(1, (py - tideRow) / 10));
+			if (life && under > 0) color = mix(color, tideInk, under * 0.6);
+			drop(px, py, color);
+		}
+	}
+	// Sparks of thought: a bright head with a short tail, running one leg of a route.
+	for (const spark of life?.sparks ?? []) {
+		const route = spark.route;
+		const u = Math.max(0, Math.min(1, spark.at)) * (route.length - 1);
+		const leg = Math.min(route.length - 2, Math.floor(u));
+		const along = u - leg;
+		const from = SEFIROT[route[leg]];
+		const to = SEFIROT[route[leg + 1]];
+		const x0 = Math.round(x(from) * 2);
+		const y0 = from.row * 4 + 2;
+		const x1 = Math.round(x(to) * 2);
+		const y1 = to.row * 4 + 2;
+		for (let k = 0; k < 5; k++) {
+			const t = along - k * 0.04;
+			if (t < 0) break;
+			drop(Math.round(x0 + (x1 - x0) * t), Math.round(y0 + (y1 - y0) * t), shade(spark.color, 1 - k * 0.19), 2.2);
+		}
+	}
+	// A tool that has just reached the world leaves a ring of light at Malkuth.
+	if (life && life.seal > 0) {
+		const malkuth = SEFIROT[SEFIROT.length - 1];
+		const mx = Math.round(x(malkuth) * 2);
+		const my = malkuth.row * 4 + 2;
+		for (let dy = -3; dy <= 3; dy++) {
+			for (let dx = -3; dx <= 3; dx++) {
+				const r = Math.hypot(dx, dy);
+				if (r > 3.2 || r < 1.4) continue;
+				drop(mx + dx, my + dy, mix(IVORY, LAMPLIGHT, 0.45), life.seal * 2);
+			}
 		}
 	}
 	dotsToGrid(dots, grid, (row, col) => {
@@ -303,10 +400,16 @@ function treeGrid(c: number): Grid {
 
 	const dim = shade(ASH, light);
 	const ivory = shade(IVORY, light);
+	// Malkuth keeps a little more light for every turn the conversation has finished.
+	const kept = Math.min(0.55, (life?.turns ?? 0) * 0.045) * light;
 	for (const s of SEFIROT) {
 		const center = x(s) + 0.5;
-		const bright = shade(s.color, light);
-		const soft = shade(s.second ?? mix(s.color, ASH, 0.35), light);
+		// The tide reaches each sefirah in turn as the context climbs the tree: Malkuth first.
+		const reached = life ? Math.max(0, Math.min(1, (s.row * 4 + 2 - tideRow) / 10)) : 0;
+		const lit = shade(mix(s.color, tideInk, reached * 0.75), light);
+		const last = s.row === SEFIROT[SEFIROT.length - 1].row;
+		const bright = last ? mix(lit, IVORY, kept) : lit;
+		const soft = shade(mix(s.second ?? mix(s.color, ASH, 0.35), tideInk, reached * 0.6), light);
 		if (c > 0.93) {
 			const hebrew: Array<[string, RGB]> = s.rainbow
 				? toCells(s.hebrew).map((cell, i) => [cell, shade(RAINBOW[i % RAINBOW.length], light)])
@@ -688,14 +791,14 @@ interface Reading {
 	cpu: number; // 0..1
 	memUsed: number; // bytes
 	memTotal: number;
-	down: number; // bytes/s
-	up: number;
-	read: number;
-	write: number;
+	down?: number; // bytes/s, only where the platform reports them (Linux /proc)
+	up?: number;
+	read?: number;
+	write?: number;
 }
 
-/** Returns a function that reads /proc and reports rates since its previous call (Linux only). */
-function createSampler(): () => Reading | undefined {
+/** Returns a function that reads /proc and reports rates since its previous call (Linux). */
+function createProcSampler(): () => Reading | undefined {
 	let last: { time: number; busy: number; total: number; rx: number; tx: number; rd: number; wr: number } | undefined;
 	let reading: Reading | undefined;
 	return () => {
@@ -748,6 +851,47 @@ function createSampler(): () => Reading | undefined {
 	};
 }
 
+/**
+ * CPU and memory from node, for platforms without /proc. Network and disk throughput have no
+ * portable source there, so those spokes stay blank rather than pretending to be idle.
+ */
+function createCpuMemSampler(): () => Reading | undefined {
+	let last: { time: number; busy: number; total: number } | undefined;
+	let reading: Reading | undefined;
+	return () => {
+		const time = performance.now();
+		let busy = 0;
+		let total = 0;
+		for (const cpu of cpus()) {
+			const t = cpu.times;
+			const all = t.user + t.nice + t.sys + t.irq + t.idle;
+			total += all;
+			busy += all - t.idle;
+		}
+		if (last && time - last.time >= 200) {
+			const ticks = total - last.total;
+			reading = {
+				cpu: ticks > 0 ? Math.max(0, Math.min(1, (busy - last.busy) / ticks)) : 0,
+				memUsed: totalmem() - freemem(),
+				memTotal: totalmem(),
+			};
+		}
+		if (!last || time - last.time >= 200) last = { time, busy, total };
+		return reading;
+	};
+}
+
+/** /proc where it can be read (Linux); elsewhere CPU and memory from node. */
+function createSampler(): () => Reading | undefined {
+	let proc = false;
+	try {
+		proc = readFileSync("/proc/stat", "utf8").length > 0;
+	} catch {
+		// not Linux, or a container that masks /proc
+	}
+	return proc ? createProcSampler() : createCpuMemSampler();
+}
+
 function formatBytes(n: number): string {
 	const units = ["B", "KB", "MB", "GB", "TB"];
 	let i = 0;
@@ -769,17 +913,29 @@ interface Spoke {
 	value: (r: Reading) => string;
 	scale: (r: Reading) => number;
 }
+/** A network or disk spoke: shown as "—" where the platform does not report it. */
+const rateSpoke = (name: string, key: "down" | "up" | "read" | "write", ceiling: number): Spoke => ({
+	name,
+	value: (r) => {
+		const bytes = r[key];
+		return bytes === undefined ? "—" : `${formatBytes(bytes)}/s`;
+	},
+	scale: (r) => {
+		const bytes = r[key];
+		return bytes === undefined ? 0 : rateScale(bytes, ceiling);
+	},
+});
 const SPOKES: Spoke[] = [
 	{ name: "CPU", value: (r) => `${Math.round(r.cpu * 100)}%`, scale: (r) => r.cpu },
-	{ name: "NET ↓", value: (r) => `${formatBytes(r.down)}/s`, scale: (r) => rateScale(r.down, NET_CEILING) },
-	{ name: "NET ↑", value: (r) => `${formatBytes(r.up)}/s`, scale: (r) => rateScale(r.up, NET_CEILING) },
+	rateSpoke("NET ↓", "down", NET_CEILING),
+	rateSpoke("NET ↑", "up", NET_CEILING),
 	{
 		name: "MEM",
 		value: (r) => `${(r.memUsed / 2 ** 30).toFixed(1)} / ${Math.round(r.memTotal / 2 ** 30)} GB`,
 		scale: (r) => (r.memTotal > 0 ? r.memUsed / r.memTotal : 0),
 	},
-	{ name: "DISK W", value: (r) => `${formatBytes(r.write)}/s`, scale: (r) => rateScale(r.write, DISK_CEILING) },
-	{ name: "DISK R", value: (r) => `${formatBytes(r.read)}/s`, scale: (r) => rateScale(r.read, DISK_CEILING) },
+	rateSpoke("DISK W", "write", DISK_CEILING),
+	rateSpoke("DISK R", "read", DISK_CEILING),
 ];
 
 interface RadarColors {
@@ -1101,13 +1257,15 @@ function paintBehind(
 	row: number,
 	blockTint = DOCK_TINT,
 	overlay?: Overlay,
+	card = 0, // how far a cutscene's black card replaces the painting on this row
 ): string {
 	const y = Math.max(0, row) * 2;
 	let tint: RGB | undefined; // a background color the line set itself: the painting is seen through it
 	const at = (x: number, py: number): RGB => {
 		const i = (py * width + Math.min(width - 1, x)) * 3;
 		const pixel: RGB = [pixels[i], pixels[i + 1], pixels[i + 2]];
-		return tint && blockTint > 0 ? mix(pixel, tint, blockTint) : pixel;
+		const seen = card > 0 ? mix(pixel, CUT_BLACK, card) : pixel;
+		return tint && blockTint > 0 ? mix(seen, tint, blockTint) : seen;
 	};
 	let out = "";
 	let col = 0;
@@ -1266,122 +1424,81 @@ const DEMON_UNITS = 46; // the demon is modelled this many units tall, the perso
 // When the painting fills enough of the screen, a tool call opens with a cutscene: a caption
 // says what the tool is doing, one of the demons below takes over the picture, kills the
 // person standing in front of it in its own way, and the body is then carried to the crater.
-// The drawings are ASCII art by other people; their signatures are kept. See THIRD_PARTY.md.
-const ART_SUCCUBUS = [
-	"         .m.                                   ,_",
-	"         ' ;M;                                ,;m `",
-	"           ;M;.           ,      ,           ;SMM;",
-	"          ;;Mm;         ,;  ____  ;,         ;SMM;",
-	"         ;;;MM;        ; (.MMMMMM.) ;       ,SSMM;;",
-	"       ,;;;mMp'        l  ';mmmm;/  j       SSSMM;;",
-	"     .;;;;;MM;         .\\,.mmSSSm,,/,      ,SSSMM;;;",
-	"    ;;;;;;mMM;        .;MMmSSSSSSSmMm;     ;MSSMM;;;;",
-	"   ;;;;;;mMSM;     ,_ ;MMmS;;;;;;mmmM;  -,;MMMMMMm;;;;",
-	"  ;;;;;;;MMSMM;     \\\"*;M;( ( '') );m;*\"/ ;MMMMMM;;;;;,",
-	" .;;;;;;mMMSMM;      \\(@;! _     _ !;@)/ ;MMMMMMMM;;;;;,",
-	" ;;;;;;;MMSSSM;       ;,;.*o*> <*o*.;m; ;MMMMMMMMM;;;;;;,",
-	".;;;;;;;MMSSSMM;     ;Mm;           ;M;,MMMMMMMMMMm;;;;;;.",
-	";;;;;;;mmMSSSMMMM,   ;Mm;,   '-    ,;M;MMMMMMMSMMMMm;;;;;;;",
-	";;;;;;;MMMSSSMMMMMMMm;Mm;;,  ___  ,;SmM;MMMMMMSSMMMM;;;;;;;;",
-	";;'\";;;MMMSSSSMMMMMM;MMmS;;,  \"  ,;SmMM;MMMMMMSSMMMM;;;;;;;;.",
-	"!   ;;;MMMSSSSSMMMMM;MMMmSS;;._.;;SSmMM;MMMMMMSSMMMM;;;;;;;;;",
-	"    ;;;;*MSSSSSSMMMP;Mm*\"'q;'   `;p*\"*M;MMMMMSSSSMMM;;;;;;;;;",
-	"    ';;;  ;SS*SSM*M;M;'     `-.        ;;MMMMSSSSSMM;;;;;;;;;,",
-	"     ;;;. ;P  `q; qMM.                 ';MMMMSSSSSMp' ';;;;;;;",
-	"     ;;;; ',    ; .mm!     \\.   `.   /  ;MMM' `qSS'    ';;;;;;",
-	"     ';;;       ' mmS';     ;     ,  `. ;'M'   `S       ';;;;;",
-	"      `;;.        mS;;`;    ;     ;    ;M,!     '  luk   ';;;;",
-	"       ';;       .mS;;, ;   '. o  ;   oMM;                ;;;;",
-	"        ';;      MMmS;; `,   ;._.' -_.'MM;                 ;;;",
-	"         `;;     MMmS;;; ;   ;      ;  MM;                 ;;;",
-	"           `'.   'MMmS;; `;) ',    .' ,M;'                 ;;;",
-	"              \\    '' ''; ;   ;    ;  ;'                   ;;",
-	"               ;        ; `,  ;    ;  ;                   ;;",
-	"                        |. ;  ; (. ;  ;      _.-.         ;;",
-	"           .-----..__  /   ;  ;   ;' ;\\  _.-\" .- `.      ;;",
-	"         ;' ___      `*;   `; ';  ;  ; ;'  .-'    :      ;",
-	"         ;     \"\"\"*-.   `.  ;  ;  ;  ; ' ,'      /       |",
-	"         ',          `-_    (.--',`--'..'      .'        ',",
-	"           `-_          `*-._'.\\\\;||\\\\)     ,'",
-	"              `\"*-._        \"*`-ll_ll'l    ,'",
-	"                 ,==;*-._           \"-.  .'",
-	"              _-'    \"*-=`*;-._        ;'",
-	"            .\"            ;'  ;\"*-.    `",
-	"            ;   ____      ;//'     \"-   `,",
-	"            `+   .-/                 \".\\;",
-	"              `*\" /                    \"'",
-];
-const ART_FIEND = [
-	"            ._                                            ,",
-	"             (`)..                                    ,.-')",
-	"              (',.)-..                            ,.-(..`)",
-	"               (,.' ,.)-..                    ,.-(. `.. )",
-	"                (,.' ..' .)-..            ,.-( `.. `.. )",
-	"                 (,.' ,.'  ..')-.     ,.-( `. `.. `.. )",
-	"                  (,.'  ,.' ,.'  )-.-('   `. `.. `.. )",
-	"                   ( ,.' ,.'    _== ==_     `.. `.. )",
-	"                    ( ,.'   _==' ~  ~  `==_    `.. )",
-	"                     \\  _=='   ----..----  `==_   )",
-	"                  ,.-:    ,----___.  .___----.    -..",
-	"              ,.-'   (   _--====_  \\/  _====--_   )  `-..",
-	"          ,.-'   .__.'`.  `-_I0_-'    `-_0I_-'  .'`.__.  `-..",
-	"      ,.-'.'   .'      (          |  |          )      `.   `.-..",
-	"  ,.-'    :    `___--- '`.__.    / __ \\    .__.' `---___'    :   `-..",
-	"-'_________`-____________'__ \\  (O)  (O)  / __`____________-'________`-",
-	"                            \\ . _  __  _ . /",
-	"                             \\ `V-'  `-V' |",
-	"                              | \\ \\ | /  /",
-	"                               V \\ ~| ~/V",
-	"                                |  \\  /|",
-	"                                 \\~ | V             - JGG",
-	"                                  \\  |",
-	"                                   VV",
-];
-const ART_IMP = [
-	"      `  `",
-	"",
-	"      \\    \\",
-	"       \\\\___\\\\___ /\\",
-	"      /____      \\   \\",
-	"     / /\\  \\   /\\ \\   |",
-	"    | |_@|_ \\ // \\ \\ /",
-	"   //\\       ||_ | |/",
-	"  / /  \\__|     /  /",
-	" |__-     /   \\/ /",
-	"   /___/     / /",
-	"   \\       /  |",
-	"    |    /    \\___",
-	"    |  /           \\",
-	"   ///|     ________\\",
-	"  ///  \\___/",
-	" //                -Andrew Turnbull-",
-	"/",
-];
-const ART_DRAGON = [
-	"                                ,     /~/'   ,--,",
-	"                               _/`, ,/'/'   /'/~",
-	"                             .'___|/ /____/'/'   __/|",
-	"                             /~  __        `\\ /~~, /'",
-	"                      _,-,__/'  ,       \\   /'/~/ /'",
-	"                    .~      `   \\_/  / ,     \"~_/'  ,-'~~~~~---,_",
-	"                    `,               `~    `~~~|   /'    ~~\\__   `~\\_",
-	"            |~~~/     `~---,__        _,      /'  | /~~\\  _/' ~~\\    `~,",
-	"            |/\\`\\          /'     _,-~/      /'  .' __ `/'       `~\\    \\",
-	"   |~~~/       `\\`\\        `-\\/\\/~   /'    .'    |    `| \\/    |    `\\_  |",
-	"   |/\\`\\         `,`\\              /'      |_  ,' /~\\ /' |' |  `\\     \\~\\|",
-	"      `\\`\\    _/~~_/~'            /'      /' ~~/     /   `\\ `\\,  | \\   |",
-	"~/      `\\`\\/~ _/~                ~/~~~~\\/'    `\\__/' \\/\\  `\\_/\\ `\\~~\\ |",
-	"\\`\\    _/~'    \\               /~~'                `~~~\\`~~~'   `~~'  `'__",
-	" `\\`\\/~ _/~\\    `\\           /' _/                      `\\        _,-'~~ |",
-	"   `\\_/~    `\\    `\\       _|--'                          |      `\\     |'",
-	"              `\\    `\\   /'          _/'                  |       /' /\\|'",
-	"                /\\/~~\\-/'        _,-'                     |     /' /'  `",
-	"                |_`\\~~~/`\\     /~                          \\/~~' /'",
-	"                   |`\\~ \\ `\\   `\\                           `| /'",
-];
+// The demons are drawn here, from one spiky model rasterised into braille dots (2x4 per
+// cell), so they share a silhouette: horns, barbed wings, claws. The rows a cutscene takes
+// over are blacked out (CUT_BLACK), so the demon is black and blood red rather than another
+// texture over the volcano.
+const CUT_BLACK: RGB = [6, 3, 8]; // the card a cutscene blanks the painting with
+const DEMON_W = 44; // cells
+const DEMON_H = 24;
+const EYE = "⣿"; // a dense braille cell, used for a lit eye: where a stare or a beam starts
+
+/** One demon. Everything is in model units: x from the middle, y above the ground, dots at scale 1. */
+interface DemonModel {
+	scale?: number; // a smaller demon, feet still on the ground
+	hip: number; // half width of the hips
+	waist: number; // ... and of the waist (for the middle line only)
+	shoulder: [number, number]; // half width, height
+	head: [number, number, number]; // half width, height of the jaw, height of the crown
+	horn: [number, number, number]; // length, thickness, curl per step
+	arm: [number, number, number]; // hand x, hand y, claw length
+	wing: { root: [number, number]; tips: Array<[number, number]> };
+	jaw?: boolean; // a wide open maw instead of a row of teeth
+	lasers?: boolean; // beams from its eyes instead of eating the body
+	float?: boolean; // what is left of the body is lifted by its eyes
+	blades?: number; // spikes at the hips
+}
+
+const DEMONS: Record<Strike, DemonModel> = {
+	// read, ls: the demoness, slim, blades at the hips, wings thrown wide
+	hook: {
+		hip: 11,
+		waist: 7,
+		shoulder: [16, 70],
+		head: [7, 70, 86],
+		horn: [34, 2.2, 0.03],
+		arm: [26, 44, 13],
+		wing: { root: [12, 64], tips: [[46, 96], [40, 78], [33, 62]] },
+		blades: 2,
+		lasers: true,
+	},
+	// grep, find: the fiend, broad, winged
+	sweep: {
+		hip: 14,
+		waist: 10,
+		shoulder: [22, 66],
+		head: [11, 66, 84],
+		horn: [30, 2.6, 0.035],
+		arm: [31, 30, 12],
+		wing: { root: [14, 60], tips: [[44, 92], [40, 74], [33, 60]] },
+		float: true,
+	},
+	// write, edit: the imp, small and crouched
+	slash: {
+		scale: 0.62,
+		hip: 14,
+		waist: 10,
+		shoulder: [22, 66],
+		head: [11, 66, 84],
+		horn: [26, 2.2, 0.05],
+		arm: [31, 30, 13],
+		wing: { root: [14, 60], tips: [[42, 80], [38, 66], [32, 56]] },
+	},
+	// bash and the rest: the dragon, wide maw
+	blast: {
+		hip: 14,
+		waist: 10,
+		shoulder: [22, 66],
+		head: [13, 66, 84],
+		horn: [26, 2.8, 0.05],
+		arm: [31, 30, 12],
+		wing: { root: [12, 56], tips: [[46, 88], [42, 70], [34, 56]] },
+		jaw: true,
+	},
+};
 
 // The person: head, torso, two arms, two legs, each cell tagged so that parts can come off.
-const HUMAN = ["  _  ", " (_) ", " /|\\ ", "/ | \\", " / \\ ", "/   \\"];
+const HUMAN = ["  _  ", " (_) ", " /|\ ", "/ | \\", " / \ ", "/   \\"];
 const HUMAN_PART = ["  h  ", " hhh ", " atb ", "a t b", " c d ", "c   d"]; // h head, t torso, a b arms, c d legs
 
 interface CutArt {
@@ -1389,14 +1506,169 @@ interface CutArt {
 	act: "lasers" | "devour";
 	mouth: [number, number]; // column and row in the drawing where a person is eaten
 	float: boolean; // afterwards the body is lifted by the demon's eyes rather than dropped
+	eyes: Array<[number, number]>; // cells that light when it attacks, and where its stare starts
 }
-const CUT_ART: Record<Strike, CutArt> = {
-	hook: { lines: ART_SUCCUBUS, act: "lasers", mouth: [31, 15], float: false }, // read, ls
-	sweep: { lines: ART_FIEND, act: "devour", mouth: [36, 18], float: true }, // grep, find
-	slash: { lines: ART_IMP, act: "devour", mouth: [4, 8], float: false }, // write
-	cross: { lines: ART_IMP, act: "devour", mouth: [4, 8], float: false }, // edit
-	blast: { lines: ART_DRAGON, act: "devour", mouth: [21, 6], float: false }, // bash and the rest
+
+/** Rasterise a model into braille rows; the eyes are then punched in as `EYE` cells. */
+function demonArt(model: DemonModel): CutArt {
+	const dotsWide = DEMON_W * 2;
+	const dotsHigh = DEMON_H * 4;
+	const dots = new Uint8Array(dotsWide * dotsHigh);
+	const cx = dotsWide / 2;
+	const ground = dotsHigh - 2;
+	const k = model.scale ?? 1;
+	const X = (x: number) => Math.round(cx + x * k);
+	const Y = (y: number) => Math.round(ground - y * k);
+	const put = (x: number, y: number) => {
+		const px = Math.round(x);
+		const py = Math.round(y);
+		if (px >= 0 && px < dotsWide && py >= 0 && py < dotsHigh) dots[py * dotsWide + px] = 1;
+	};
+	const disc = (x: number, y: number, r: number) => {
+		for (let py = Math.floor(y - r); py <= Math.ceil(y + r); py++)
+			for (let px = Math.floor(x - r); px <= Math.ceil(x + r); px++)
+				if ((px - x) ** 2 + (py - y) ** 2 <= r * r + 0.2) put(px, py);
+	};
+	const stroke = (x0: number, y0: number, x1: number, y1: number, thick = 1) => {
+		const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0)));
+		for (let i = 0; i <= steps; i++) disc(x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps, thick / 2);
+	};
+	const shape = (points: Array<[number, number]>) => {
+		const ys = points.map((point) => point[1]);
+		for (let y = Math.ceil(Math.min(...ys)); y <= Math.floor(Math.max(...ys)); y++) {
+			const cuts: number[] = [];
+			for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+				const [xi, yi] = points[i];
+				const [xj, yj] = points[j];
+				if (yi > y !== yj > y) cuts.push(xi + ((y - yi) / (yj - yi)) * (xj - xi));
+			}
+			cuts.sort((a, b) => a - b);
+			for (let i = 0; i + 1 < cuts.length; i += 2) {
+				for (let x = Math.round(cuts[i]); x <= Math.round(cuts[i + 1]); x++) put(x, y);
+			}
+		}
+	};
+	// In model units: a filled shape, a spike from (x, y) toward `a`, a horn curling as it climbs.
+	const body = (points: Array<[number, number]>) => shape(points.map(([x, y]) => [X(x), Y(y)]));
+	const spike = (x: number, y: number, a: number, len: number, half: number) => {
+		const side = (turn: number): [number, number] => [X(x + Math.cos(a + turn) * half), Y(y + Math.sin(a + turn) * half)];
+		body([side(Math.PI / 2), side(-Math.PI / 2), [x + Math.cos(a) * len, y + Math.sin(a) * len]]);
+	};
+	const horn = (x: number, y: number, a: number, len: number, thick: number, bend: number, side: number) => {
+		for (let i = 0; i < len; i++) {
+			disc(X(x), Y(y), Math.max(0.4, thick * (1 - (i / len) * 1.15)));
+			x += Math.cos(a) * side;
+			y -= Math.sin(a);
+			a += bend * side;
+		}
+	};
+
+	const [shoulderW, shoulderY] = model.shoulder;
+	const [headW, jawY, crownY] = model.head;
+	// legs, knee spurs
+	for (const s of [-1, 1]) {
+		body([
+			[s * 4, 34],
+			[s * (model.hip - 2), 34],
+			[s * (model.hip - 4), 14],
+			[s * (model.hip + 2), 0],
+			[s * 5, 0],
+			[s * 6, 16],
+		]);
+		spike(s * (model.hip - 3), 24, s > 0 ? -0.5 : Math.PI + 0.5, 8, 2);
+	}
+	// torso
+	body([
+		[-model.hip, 36],
+		[model.hip, 36],
+		[shoulderW, shoulderY],
+		[-shoulderW, shoulderY],
+	]);
+	// hip blades
+	for (let i = 0; i < (model.blades ?? 0); i++)
+		for (const s of [-1, 1]) spike(s * (model.hip - 1), 38 - i * 5, s > 0 ? -0.35 - i * 0.25 : Math.PI + 0.35 + i * 0.25, 16 - i * 4, 3 - i);
+	// pauldrons
+	for (const s of [-1, 1]) spike(s * (shoulderW - 2), shoulderY - 2, s > 0 ? -0.6 : Math.PI + 0.6, 20, 3.4);
+	// arms and claws
+	const [handX, handY, clawLen] = model.arm;
+	for (const s of [-1, 1]) {
+		stroke(X(s * (shoulderW - 2)), Y(shoulderY - 4), X(s * handX), Y(handY), 2.8);
+		for (let i = -1; i <= 1; i++) {
+			const a = Math.PI / 2 + i * 0.42;
+			stroke(X(s * handX), Y(handY), X(s * handX + Math.cos(a) * clawLen * s), Y(handY + Math.sin(a) * clawLen), 1.2);
+		}
+	}
+	// head, horns, crown spikes
+	body([
+		[-headW, jawY],
+		[headW, jawY],
+		[headW * 0.75, crownY],
+		[-headW * 0.75, crownY],
+	]);
+	for (const s of [-1, 1]) {
+		horn(s * headW * 0.55, crownY, s > 0 ? -1.9 : -1.24, model.horn[0], model.horn[1], model.horn[2], s);
+		spike(s * headW * 0.8, crownY - 1, s > 0 ? -2.75 : -0.39, 9, 1.6);
+	}
+	// teeth, or a maw
+	if (model.jaw) {
+		body([
+			[-headW - 6, jawY - 1],
+			[headW - 2, jawY - 4],
+			[headW, jawY - 12],
+			[-headW - 6, jawY - 10],
+		]);
+		for (let i = 0; i < 6; i++) spike(-headW - 5 + i * 4, jawY - 1, Math.PI / 2, 4.6, 1.3);
+	}
+	for (let i = -4; i <= 4; i++) spike(i * 2.2, jawY, Math.PI / 2, 4 + (i % 2 === 0 ? 2 : 0), 1.1);
+	// wings: long fingers with webbing between them, one barb at the leading tip
+	const [rootX, rootY] = model.wing.root;
+	for (const s of [-1, 1]) {
+		const root: [number, number] = [X(s * rootX), Y(rootY)];
+		const tips = model.wing.tips.map(([x, y]): [number, number] => [X(s * x), Y(y)]);
+		for (const [tx, ty] of tips) stroke(root[0], root[1], tx, ty, 1.6);
+		for (let i = 0; i + 1 < tips.length; i++) shape([root, tips[i], tips[i + 1]]);
+		const [bx, by] = tips[0];
+		stroke(bx, by, bx + s * 5, by - 5, 1.4);
+	}
+
+	// Encode: a cell is the braille dots that fall inside it.
+	const lines: string[] = [];
+	for (let row = 0; row < DEMON_H; row++) {
+		let text = "";
+		for (let col = 0; col < DEMON_W; col++) {
+			let bits = 0;
+			for (let y = 0; y < 4; y++)
+				for (let x = 0; x < 2; x++) if (dots[(row * 4 + y) * dotsWide + col * 2 + x]) bits |= DOT_BITS[y][x];
+			text += bits ? String.fromCharCode(0x2800 + bits) : " ";
+		}
+		lines.push(text.replace(/\s+$/, ""));
+	}
+	// The eyes sit in the sockets, high on the head; they are the cells a beam or a stare starts from.
+	const eyes: Array<[number, number]> = [];
+	for (const s of [-1, 1]) {
+		const col = Math.floor(X(s * headW * 0.42) / 2);
+		const row = Math.floor(Y(jawY + (crownY - jawY) * 0.58) / 4);
+		const line = lines[row];
+		if (line === undefined || col < 0) continue;
+		lines[row] = `${line.slice(0, col)}${EYE}${line.slice(col + 1)}`;
+		eyes.push([col, row]);
+	}
+	return {
+		lines,
+		act: model.lasers ? "lasers" : "devour",
+		mouth: [Math.floor(X(-headW * 0.9) / 2), Math.floor(Y(jawY) / 4)],
+		float: model.float === true,
+		eyes,
+	};
+}
+
+const ART_CACHE = new Map<Strike, CutArt>();
+const cutArt = (strike: Strike): CutArt => {
+	let art = ART_CACHE.get(strike);
+	if (!art) ART_CACHE.set(strike, (art = demonArt(DEMONS[strike])));
+	return art;
 };
+
 const CUT_S = 3.2; // one cutscene, start to finish
 const CUT_ATTACK_S = 0.9; // the caption and the demon's entrance come before this
 const CUT_MIN_ROWS = 18; // rows of painting above the editor needed for a cutscene
@@ -1544,7 +1816,7 @@ interface Scene {
 function createScene(
 	tui: { requestRender(): void; terminal: { columns: number }; children?: unknown[] },
 	usage: () => { tokens: number; fill: number }, // context tokens used, and that as a share of the window
-	openAtTop: { armed: boolean },
+	openAtTop: { armed: boolean; page: boolean },
 	slash?: () => void, // called every frame to check whether a slash command is being typed
 	mode: () => SceneMode = () => "rise",
 ): Scene | undefined {
@@ -1585,7 +1857,8 @@ function createScene(
 	let riseGoal = 0;
 	let riseTicks = 0;
 	let dockRows = 0; // height of the dock in the last frame
-	let latest: { width: number; rows: number; pixels: Uint8Array; overlay: Overlay; cover: Set<number> } | undefined; // the picture last drawn
+	let latest: { width: number; rows: number; pixels: Uint8Array; overlay: Overlay; cover: Set<number>; card: number } | undefined; // the picture last drawn
+	let cardNow = 0; // how far a cutscene has blacked the painting out in the picture being drawn
 	let overlay: Overlay = new Map(); // the flying words of the picture being drawn
 	let demons: Array<{
 		label: string;
@@ -1692,6 +1965,7 @@ function createScene(
 		const now = (performance.now() - started) / 1000;
 		count();
 		muster(now);
+		cardNow = 0; // set again below if a cutscene is playing
 		const sky = height - GROUND_PX; // bats stay above the ground
 		const dot = (x: number, y: number, color: RGB) => {
 			x = Math.round(x);
@@ -2003,10 +2277,11 @@ function createScene(
 		 * pixels, so that it can be carried on from there.
 		 */
 		const cutscene = (demon: (typeof demons)[number], since: number, region: number): [number, number] => {
-			const art = CUT_ART[demon.strike];
+			const art = cutArt(demon.strike);
 			const artWidth = Math.max(...art.lines.map((artLine) => artLine.length));
-			const shown = Math.min(art.lines.length, region); // a drawing taller than the room keeps its top
-			const top = region - shown;
+			const shown = Math.min(art.lines.length, region);
+			const skip = art.lines.length - shown; // a drawing taller than the room keeps its feet
+			const top = 0;
 			const left = Math.max(22, Math.min(width - artWidth - 1, Math.round(width * 0.62 - artWidth / 2)));
 			const fade = Math.max(0, Math.min(1, since / 0.35, (CUT_S - since) / 0.4));
 			const attack = since - CUT_ATTACK_S; // seconds since the attack began
@@ -2015,16 +2290,22 @@ function createScene(
 				overlay.set(row * width + col, [ch, shade(color, fade)]);
 				cover.add(row);
 			};
-			// The demon. Heavy strokes burn brightest; its eyes light when it attacks.
-			for (let r = 0; r < shown; r++) {
-				[...art.lines[r]].forEach((ch, c) => {
-					const eye = attack > 0 && "o0O@".includes(ch);
-					const color: RGB = eye ? [255, 226, 110] : "MSW#%@".includes(ch) ? [255, 84, 62] : ";m*=IPpqVvl|/\\~_".includes(ch) ? [232, 46, 50] : [176, 30, 38];
-					set(left + c, top + r, ch, color);
-				});
+			// The demon: a dark body with a hot edge, its eyes lighting when it attacks. Rows it takes
+			// over are covered whole, so the caption, the body and the black card hold together.
+			const ink = (ch: string): RGB => {
+				if (ch === EYE) return attack > 0 ? [255, 246, 214] : [206, 92, 40];
+				const bits = ch.charCodeAt(0) - 0x2800;
+				if (bits <= 0 || bits > 0xff) return [255, 74, 52];
+				let lit = 0;
+				for (let b = bits; b > 0; b >>= 1) lit += b & 1;
+				return lit >= 7 ? [74, 5, 9] : lit >= 4 ? [172, 16, 20] : [255, 116, 86];
+			};
+			for (let r = skip; r < art.lines.length; r++) {
+				cover.add(top + r - skip);
+				[...art.lines[r]].forEach((ch, c) => set(left + c, top + r - skip, ch, ink(ch)));
 			}
 			// The caption: what the tool is doing, typed out along the top.
-			const caption = `> ${demon.label}${demon.detail ? ` ${demon.detail}` : ""}`.slice(0, Math.max(8, left - 4));
+			const caption = `▌${demon.label.toUpperCase()}▸ ${demon.detail}`.slice(0, Math.max(8, left - 4));
 			[...caption.slice(0, Math.ceil((since / 0.5) * caption.length))].forEach((ch, i) => set(2 + i, 0, ch, DAEMON_COLOR[demon.kind]));
 			cover.add(0);
 
@@ -2035,12 +2316,11 @@ function createScene(
 			let row = homeRow;
 			const gone = new Set<string>(); // parts no longer on the body
 			const px = (c: number, r: number): [number, number] => [c, r * 2 + 1];
-			const anchors = (artRow: number, chars: string): Array<[number, number]> =>
-				artRow < shown ? [...art.lines[artRow]].flatMap((ch, c): Array<[number, number]> => (chars.includes(ch) ? [[left + c, top + artRow]] : [])) : [];
+			const anchors = (row: number, col: number): [number, number] | undefined =>
+				row >= skip && row - skip < shown ? [left + col, top + row - skip] : undefined;
 			if (art.act === "lasers") {
-				// Two beams from her chest (from her eyes, if the drawing is cut off above it) to his head.
-				let from = anchors(23, "o");
-				if (from.length < 2) from = anchors(11, "o");
+				// Beams from her eyes to his head: the demoness kills with a look.
+				const from = art.eyes.map(([c, r]) => anchors(r, c)).filter((at): at is [number, number] => at !== undefined);
 				const head = px(col + 2, row + 1);
 				if (attack > 0 && attack < 0.9) {
 					for (const [c, r] of from.slice(0, 2)) {
@@ -2064,7 +2344,7 @@ function createScene(
 			} else {
 				// Dragged to its mouth, eaten limb by limb, the limbs spat back out.
 				const mouthCol = left + art.mouth[0] - 2;
-				const mouthRow = Math.min(region - HUMAN.length, top + art.mouth[1] - 2);
+				const mouthRow = Math.min(region - HUMAN.length, top + Math.max(0, art.mouth[1] - skip) - 2);
 				const pull = Math.max(0, Math.min(1, attack / 0.5));
 				const eased = pull * pull * (3 - 2 * pull);
 				col = Math.round(homeCol + (mouthCol - homeCol) * eased);
@@ -2088,7 +2368,10 @@ function createScene(
 						// Its eyes take hold of what is left and lift it away.
 						row = Math.round(row - done * 3.5);
 						col = Math.round(col - done * 6);
-						for (const [c, r] of [...anchors(12, "0"), ...anchors(15, "O")].slice(0, 2)) {
+						for (const [c, r] of art.eyes
+							.map(([ec, er]) => anchors(er, ec))
+							.filter((at): at is [number, number] => at !== undefined)
+							.slice(0, 2)) {
 							const [x0, y0] = px(c, r);
 							const [x1, y1] = px(col + 2, row + 2);
 							for (let k = -1; k <= 1; k++) stroke(x0, y0, x1 + k * 2, y1, 0.6, [255, 232, 130]);
@@ -2122,6 +2405,10 @@ function createScene(
 			if (since < 0) continue;
 			if (cut && since < CUT_S) {
 				demon.from = cutscene(demon, since, sceneRows);
+				// Cut to black for the cutscene, dark enough to read the demon against: in over a third
+				// of a second, and back out at the end.
+				const fade = Math.max(0, Math.min(1, since / 0.35, (CUT_S - since) / 0.4));
+				cardNow = Math.min(1, fade * 1.8);
 				continue;
 			}
 			const [roofX, roofY] = cut
@@ -2249,7 +2536,7 @@ function createScene(
 		// One picture for the dock and the painted rows of transcript above it.
 		dockRows = rows;
 		const pixels = picture(width, rise + rows);
-		latest = { width, rows: rise + rows, pixels, overlay, cover };
+		latest = { width, rows: rise + rows, pixels, overlay, cover, card: cardNow };
 		const letters = overlay;
 		const painted = new Map<Renderable, string[]>();
 		let above = rise;
@@ -2279,8 +2566,9 @@ function createScene(
 	for (const part of dock) wrap(part, (width) => dockFrame(width).painted.get(part) ?? []);
 
 	// Fullscreen mode: fold the band away while the transcript is scrolled up. This step of pi's
-	// renderer runs once per frame with the transcript's scroll view; it is wrapped only to read
-	// the scroll position, and its own work (the "jump to latest message" marker) is untouched.
+	// renderer runs once per frame with the transcript's scroll view; it is wrapped to read the
+	// scroll position, and its own work (the "jump to latest message" marker) is left alone -
+	// except on the start page, where the marker is switched off for that one frame.
 	interface ScrollState {
 		isFollowingEnd?: boolean;
 		scrollTop?: number;
@@ -2291,7 +2579,8 @@ function createScene(
 	}
 	let transcript: ScrollState | undefined;
 	type Compose = (screen: string[], layout: { primaryScrollView?: ScrollState }, width: number) => string[];
-	const renderer = tui as unknown as { compositeScrollToEndIndicator?: Compose };
+	// `scrollToEndIndicator` is the option behind pi's "jump to latest message" marker.
+	const renderer = tui as unknown as { compositeScrollToEndIndicator?: Compose; scrollToEndIndicator?: () => string };
 	let composeWrapped = false;
 	if (typeof renderer.compositeScrollToEndIndicator === "function") {
 		if (Object.hasOwn(renderer, "compositeScrollToEndIndicator")) delete renderer.compositeScrollToEndIndicator;
@@ -2317,7 +2606,23 @@ function createScene(
 					tui.requestRender();
 				}
 			}
-			let composed = compose(screen, layout, width);
+			// The start page has no latest message to jump to: the marker would only sit on the header
+			// art. It is an option of pi's renderer rather than a drawn string, so it is cleared for this
+			// frame and put back. `tui` is a proxy around the renderer: reading gives the option, and
+			// assigning is what reaches the renderer's own field. After the first prompt `page` is false
+			// and the marker is pi's again.
+			const marker = renderer.scrollToEndIndicator;
+			let composed: string[];
+			if (openAtTop.page && typeof marker === "function") {
+				renderer.scrollToEndIndicator = undefined;
+				try {
+					composed = compose(screen, layout, width);
+				} finally {
+					renderer.scrollToEndIndicator = marker;
+				}
+			} else {
+				composed = compose(screen, layout, width);
+			}
 			if (!on || !bandOpen || dockRows === 0 || dialogOpen()) {
 				lastScrollTop = -1;
 				return composed;
@@ -2361,7 +2666,7 @@ function createScene(
 			if (rise === 0) return composed;
 			const painted = Math.min(rise, dockTop);
 			if (!(latest && latest.width === width && latest.rows === rise + dockRows)) {
-				latest = { width, rows: rise + dockRows, pixels: picture(width, rise + dockRows), overlay, cover };
+				latest = { width, rows: rise + dockRows, pixels: picture(width, rise + dockRows), overlay, cover, card: cardNow };
 			}
 			const pixels = latest.pixels;
 			const letters = latest.overlay;
@@ -2371,7 +2676,9 @@ function createScene(
 				if (/\x1b_G|\x1b\]1337;/.test(result[row])) continue; // an inline image
 				// Rows a cutscene has taken over show the cutscene alone, for as long as it lasts.
 				const at = rise - painted + n;
-				result[row] = paintBehind(latest.cover.has(at) ? "" : result[row], width, pixels, at, MESSAGE_TINT, letters);
+				// Rows a cutscene has taken over show its black card, the demon and the person only.
+				const covered = latest.cover.has(at);
+				result[row] = paintBehind(covered ? "" : result[row], width, pixels, at, MESSAGE_TINT, letters, covered ? latest.card : 0);
 			}
 			return result;
 		};
@@ -2432,6 +2739,7 @@ function createScene(
 		},
 		followEnd() {
 			openAtTop.armed = false;
+			openAtTop.page = false; // the start page is over: pi's marker is needed again
 			transcript?.scrollToEnd?.();
 		},
 		bandLines() {
@@ -2497,6 +2805,12 @@ interface HeaderControl {
 	busy(): void;
 	flip(): void;
 	refresh(): void;
+	/** What the model is doing with its mind: thinking, answering, or neither. */
+	mind(phase: "think" | "answer" | "idle"): void;
+	/** The model used a tool: a spark from that tool's sefirah down to Malkuth. */
+	act(tool: string): void;
+	/** A run is over: the turn is counted, and the tree keeps its light. */
+	settle(): void;
 }
 
 interface MouseEvent {
@@ -2514,6 +2828,18 @@ export default function (pi: ExtensionAPI) {
 	let enabled = true;
 	let backgroundSet = false;
 	let scene: Scene | undefined;
+	// The tree face's own life, kept across header reinstalls and reset with a new session. The
+	// header draws it; the events below feed it (see TreeLife and the tree's section of the docs).
+	const life = {
+		phase: "idle" as "idle" | "think" | "answer",
+		fill: 0, // share of the context window in use
+		turns: 0, // finished runs this session
+		sparks: [] as Array<{ route: number[]; at: number; ms: number; color: RGB }>,
+		seals: [] as number[], // when each tool's spark reached Malkuth
+		nextThought: 0,
+		sampled: 0,
+		tick: 0, // bumped whenever the picture changes, so the drawn tree can be cached
+	};
 	// The painting's size is a choice that outlives the session; it is kept in its own small file.
 	const modeFile = join(getAgentDir(), "sefirot-header.json");
 	let sceneMode: SceneMode = "rise";
@@ -2523,7 +2849,9 @@ export default function (pi: ExtensionAPI) {
 	} catch {
 		// no file yet: the default stands
 	}
-	const openAtTop = { armed: false }; // set once per new session, cleared the moment it is used
+	// `armed`: open at the top of the header once (set per new session, cleared the moment it is used).
+	// `page`: that start page is still showing, so nothing has been sent yet.
+	const openAtTop = { armed: false, page: false };
 	let spawning = false; // pi has just started: the coin shows the tree whatever theme was saved
 
 	execFile("lspci", { timeout: 3000 }, (error, stdout) => {
@@ -2595,11 +2923,18 @@ export default function (pi: ExtensionAPI) {
 				const cosine = Math.cos(angle);
 				const step = Math.round(Math.abs(cosine) * TURN_DETAIL);
 				const tree = cosine >= 0;
-				const key = `${tree ? "t" : "f"}${step}`;
+				// The tree carries the conversation, so its drawing changes with `life.tick`; the figures
+				// only turn with the coin.
+				const key = tree ? `t${step}:${life.tick}` : `f${step}`;
 				let lines = cache.get(key);
 				if (!lines) {
 					const c = step / TURN_DETAIL;
-					lines = gridToLines(tree ? treeGrid(c) : figuresGrid(c, palette));
+					lines = gridToLines(
+						tree
+							? treeGrid(c, { fill: life.fill, turns: life.turns, sparks: life.sparks, seal: sealHeat() })
+							: figuresGrid(c, palette),
+					);
+					if (cache.size > 240) cache.clear();
 					cache.set(key, lines);
 				}
 				return lines;
@@ -2647,6 +2982,67 @@ export default function (pi: ExtensionAPI) {
 				radarTimer = setTimeout(radarTick, frame);
 			};
 
+			// The tree's pulse. The timer runs only while the tree is showing, on screen, and
+			// something is actually moving, so an idle session costs nothing.
+			let lifeTimer: ReturnType<typeof setInterval> | undefined;
+			const stopLife = () => {
+				if (lifeTimer) clearInterval(lifeTimer);
+				lifeTimer = undefined;
+			};
+			const sampleFill = () => {
+				life.sampled = performance.now();
+				try {
+					const used = ctx.getContextUsage();
+					const share = used && used.contextWindow > 0 ? used.tokens / used.contextWindow : 0;
+					if (Math.abs(share - life.fill) > 0.004) {
+						life.fill = Math.max(0, Math.min(1, share));
+						life.tick++;
+						publish();
+					}
+				} catch {
+					// no session to ask (shutting down, or a dialog): keep the last reading
+				}
+			};
+			const sealHeat = () => {
+				const now = performance.now();
+				let heat = 0;
+				for (const born of life.seals) heat = Math.max(heat, 1 - (now - born) / (SEAL_S * 1000));
+				return heat;
+			};
+			function lifeTick() {
+				// Sparks keep their timing whether or not the tree is on screen (a header that has scrolled
+				// away must not pile them up); only the drawing waits for it.
+				const awake = face === 0 && onScreen();
+				const now = performance.now();
+				if (awake && now - life.sampled > FILL_SAMPLE_MS) sampleFill();
+				let moving = false;
+				// A thought every so often while the model is thinking or answering.
+				if (awake && life.phase !== "idle" && now >= life.nextThought) {
+					const routes = THOUGHT_ROUTES[life.phase];
+					const route = routes[Math.floor(Math.random() * routes.length)];
+					life.sparks.push({ route, at: 0, ms: THOUGHT_S * 1000, color: life.phase === "think" ? THOUGHT_INK : ANSWER_INK });
+					if (life.sparks.length > 16) life.sparks.shift();
+					life.nextThought = now + THOUGHT_EVERY * (0.6 + Math.random() * 0.9);
+					moving = true;
+				}
+				if (life.sparks.length > 0) moving = true;
+				for (const spark of life.sparks) spark.at += TREE_FRAME_MS / Math.max(1, spark.ms);
+				const flying = life.sparks.filter((spark) => spark.at < 1);
+				if (flying.length !== life.sparks.length) moving = true;
+				life.sparks = flying;
+				const warm = life.seals.filter((born) => now - born < SEAL_S * 1000);
+				if (warm.length > 0) moving = true;
+				life.seals = warm;
+				if (moving && awake) {
+					life.tick++;
+					tui.requestRender();
+				}
+				if (life.phase === "idle" && life.sparks.length === 0 && life.seals.length === 0) stopLife();
+			}
+			const wake = () => {
+				if (!lifeTimer) lifeTimer = setInterval(lifeTick, TREE_FRAME_MS);
+			};
+
 			const setBackground = (on: boolean) => {
 				if (!HELL_BACKGROUND || on === backgroundSet) return;
 				tui.terminal.write(on ? `\x1b]11;${HELL_BACKGROUND}\x07` : "\x1b]111\x07");
@@ -2676,7 +3072,12 @@ export default function (pi: ExtensionAPI) {
 				setBackground(face === 1);
 				// The band changes the layout, so it opens and closes only when the coin has come to rest.
 				scene?.show(face === 1, face === 1 && atRest);
-				if (face !== 1) return stopRadar();
+				if (face !== 1) {
+					stopRadar();
+					wake(); // the tree face keeps its own light moving
+					return;
+				}
+				stopLife();
 				if (!radarTimer) {
 					takeReading();
 					radarTimer = setTimeout(radarTick, RADAR_FRAME_MS);
@@ -2793,6 +3194,19 @@ export default function (pi: ExtensionAPI) {
 				].map((line) => fitSegments(line, width));
 			};
 
+			// The tree lives at the top of the transcript, which scrolls away as soon as the reply grows.
+			// So its state is echoed once in the footer, where the user is: scroll up (ctrl+home) to watch
+			// the tree itself.
+			const publish = () => {
+				try {
+					const phase = life.phase === "think" ? "thinking" : life.phase === "answer" ? "answering" : "";
+					const pct = life.fill < 0.1 ? (life.fill * 100).toFixed(1) : String(Math.round(life.fill * 100));
+					const text = phase ? `⣿ ${phase} · ${pct}%` : "";
+					ctx.ui.setStatus("sefirot-life", text || undefined);
+				} catch {
+					// no footer to write to
+				}
+			};
 			const self: HeaderControl = {
 				busy() {
 					busy = true;
@@ -2807,8 +3221,40 @@ export default function (pi: ExtensionAPI) {
 					info = collectInfo(pi, ctx);
 					tui.requestRender();
 				},
+				mind(phase) {
+					if (life.phase === phase) return;
+					life.phase = phase;
+					life.nextThought = 0;
+					if (phase !== "idle") wake();
+					publish();
+					life.tick++;
+					tui.requestRender();
+				},
+				act(tool) {
+					const { strike, kind } = demonFor(tool);
+					life.sparks.push({ route: TOOL_ROUTES[strike], at: 0, ms: TOOL_S * 1000, color: DAEMON_COLOR[kind] });
+					life.seals.push(performance.now());
+					life.tick++;
+					wake();
+					tui.requestRender();
+				},
+				settle() {
+					life.phase = "idle";
+					life.turns++;
+					// One last, slower thought down the middle pillar: the turn is over and the tree keeps it.
+					life.sparks.push({ route: THOUGHT_ROUTES.answer[0], at: 0, ms: SETTLE_S * 1000, color: SETTLE_INK });
+					publish();
+					life.tick++;
+					wake();
+					tui.requestRender();
+				},
 			};
 			control = self;
+
+			// A resumed session already has light in it: read the context once, and start the pulse if
+			// there is anything to show. (A fresh one is dark and still.)
+			sampleFill();
+			if (life.turns > 0 || life.sparks.length > 0 || life.seals.length > 0 || life.fill > 0) wake();
 
 			return {
 				render(width: number): string[] {
@@ -2904,6 +3350,12 @@ export default function (pi: ExtensionAPI) {
 				dispose() {
 					stopTick();
 					stopRadar();
+					stopLife();
+					try {
+						ctx.ui.setStatus("sefirot-life", undefined);
+					} catch {
+						// nothing to clear
+					}
 					if (control === self) control = undefined;
 				},
 			};
@@ -2912,6 +3364,16 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (event, ctx) => {
 		openAtTop.armed = (event.reason === "startup" || event.reason === "new") && !((ctx.getContextUsage()?.tokens ?? 0) > 0);
+		openAtTop.page = openAtTop.armed;
+		// A new session starts with a dark, still tree; the context is read again by the header.
+		life.phase = "idle";
+		life.fill = 0;
+		life.turns = 0;
+		life.sparks = [];
+		life.seals = [];
+		life.nextThought = 0;
+		life.sampled = 0;
+		life.tick++;
 		spawning = event.reason === "startup";
 		install(ctx);
 	});
@@ -2919,20 +3381,27 @@ export default function (pi: ExtensionAPI) {
 	// From here on the header scrolls away: the radar slows to one update a second.
 	pi.on("before_agent_start", async (event) => {
 		control?.busy();
+		control?.mind("think");
 		scene?.followEnd();
 		scene?.work(true);
 	});
 	pi.on("agent_start", async () => {
 		control?.busy();
+		control?.mind("think");
 		scene?.followEnd();
 		scene?.work(true);
 	});
 	pi.on("message_update", async (event) => {
 		const kind = event.assistantMessageEvent?.type;
 		// The painting starts to sink when the answer's own text arrives, and rises again if the
-		// model goes back to thinking.
-		if (kind === "text_start" || kind === "text_delta") scene?.answer(true);
-		else if (kind === "thinking_start" || kind === "thinking_delta") scene?.answer(false);
+		// model goes back to thinking. The tree's thoughts follow the same two phases.
+		if (kind === "text_start" || kind === "text_delta") {
+			scene?.answer(true);
+			control?.mind("answer");
+		} else if (kind === "thinking_start" || kind === "thinking_delta") {
+			scene?.answer(false);
+			control?.mind("think");
+		}
 	});
 	// For each tool the model uses, a devil takes someone from the city, tagged with the tool's name.
 	pi.on("tool_execution_start", async (event) => {
@@ -2943,10 +3412,15 @@ export default function (pi: ExtensionAPI) {
 		const detail = String(what ?? "").replace(/\s+/g, " ").trim();
 		scene?.demon(label, kind, strike, detail.length > 60 ? `${detail.slice(0, 59)}…` : detail);
 		scene?.answer(false); // using a tool is work: back up to the top
+		control?.act(event.toolName); // and a spark runs down the tree to the world
 	});
-	pi.on("agent_end", async () => scene?.work(false));
+	pi.on("agent_end", async () => {
+		scene?.work(false);
+		control?.settle();
+	});
 	pi.on("user_bash", async () => {
 		control?.busy();
+		control?.mind("think");
 		scene?.followEnd();
 	});
 

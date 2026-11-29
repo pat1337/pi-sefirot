@@ -10,7 +10,29 @@ figures; in between it is drawn narrower (`TURN_DETAIL` widths), like a coin see
 - **Tree face** (`treeGrid`): ten sefirot in `SEFIROT`, 22 `PATHS` drawn in braille dots.
   Colours are Cordovero's (`COLOR`); several sefirot have a pair (name in the first colour,
   meaning in the second) and Chokhmah's Hebrew name is a rainbow. Paths blend between the
-  colours of the two sefirot they join.
+  colours of the two sefirot they join. The tree also carries the conversation (below).
+
+## The tree's life (`TreeLife`)
+
+The tree face is not a still picture: it is the state of the chat. Every moving thing is caused
+by something, and an idle session is completely still.
+
+| What | Drawn as | Driven by |
+|---|---|---|
+| Tide | paths below a waterline carry `MOONLIGHT` → `LAMPLIGHT`, fading over ~10 dots; the sefirot below it are mixed into that light, Malkuth first | `life.fill`, sampled from `ctx.getContextUsage()` at most every `FILL_SAMPLE_MS` (2 s) |
+| Thought | a bright 5-dot spark with a fading tail running a route | `control.mind("think" | "answer")` from `before_agent_start`, `agent_start`, `thinking_delta`, `text_delta`; a new one every `THOUGHT_EVERY` |
+| Tool | one spark from the tool's sefirah down to Malkuth (`TOOL_ROUTES`, keyed by the same `Strike` the demons use), then a ring at Malkuth that fades over `SEAL_S` | `control.act(tool)` from `tool_execution_start` |
+| Turn | Malkuth keeps `min(0.55, turns * 0.045)` brightness | `control.settle()` from `agent_end`, then one slow `SETTLE_INK` spark down the middle pillar |
+
+Routes: thinking runs the two side pillars into Tiferet (`[1,3,5]`, `[2,4,5]`), the answer runs
+the middle pillar (`[0,5,8,9]`). All of them are existing `PATHS` edges. `life.tick` is part of
+the `treeGrid` cache key, so a changed tree is redrawn once per frame; `cache` is cleared at 240
+entries. The pulse timer (`lifeTimer`, `TREE_FRAME_MS` = 90 ms) only runs while something moves
+and stops itself when the tree is idle; it never draws while the header is off screen, but
+sparks keep their timing so they cannot pile up.
+
+Do not add motion that no signal causes: no breathing, no sparkle, no drifting. The beauty is
+that every light means something.
 - **Figures face** (`figuresGrid`): braille art in `FIGURES`. Red at the top, fading into
   the theme's `accent`, then `dim` at the feet (`figureColor`, `readPalette`).
 
@@ -38,7 +60,11 @@ art, and below 61 columns only the text shows.
 - **Figures face** (`radarLines`): a six-point load shape with no frame. One solid shape
   that grows toward each label (CPU, NET down, NET up, MEM, DISK W, DISK R), dark red at
   the centre and yellow where a reading nears its limit. Readings come from `/proc`
-  (`createSampler`); rates use a log scale (`NET_CEILING`, `DISK_CEILING`). The title row
+  (`createProcSampler`); rates use a log scale (`NET_CEILING`, `DISK_CEILING`). Where there is
+  no `/proc` (Windows, macOS) `createCpuMemSampler` still reports CPU and memory from node, and
+  the network and disk spokes read `—` and stay at the centre, because no portable source for
+  throughput exists there. The shape is drawn only once a reading exists, so the first second
+  of the face still shows the info panel. The title row
   carries the selected model (`titleLine`) right-aligned after `π  pi  v…`, cut with an
   ellipsis when the panel is too narrow for it; it is dropped below ~6 cells of room.
 

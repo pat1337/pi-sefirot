@@ -24,22 +24,32 @@ Figures face only.
 |---|---|---|
 | Bats | out of the cave | how full the context is: none at zero tokens, `BAT_FEW` early, up to `BAT_MAX` at full (`fill ** BAT_CURVE`). This is their only trigger |
 | The city's fate | the skyline on the horizon | also the context fill, in stages (`CITY_STAGES`), each adding to the last: smoke and fires, bombs, laser beams from above, saucers with tractor beams, meteors, and finally a mushroom cloud with a white flash. Buildings are knocked down as it goes (`ruin` in `paintBackdrop`) |
-| Cutscene | the whole painting above the editor | `tool_execution_start`, when at least `CUT_MIN_ROWS` rows are painted and no other cutscene is playing. A caption types out what the tool is doing; a demon's ASCII drawing (`CUT_ART`) takes those rows over (`cover`: the conversation text there is not drawn while it lasts); it kills the person in front of it; then it fades |
+| Cutscene | the whole painting above the editor | `tool_execution_start`, when at least `CUT_MIN_ROWS` rows are painted and no other cutscene is playing. A caption types out what the tool is doing (`▌TOOL▸ what`); the picture cuts to black (`CUT_BLACK`, faded in and out with `paintBehind`'s `card`) and a demon takes those rows over (`cover`: the conversation text there is not drawn while it lasts); it kills the person in front of it; then it fades |
 | Quick kill | foreground, or a rooftop | a tool call that does not get a cutscene: a pixel close-up (`kill`) in a picture at least `CLOSEUP_MIN_PX` tall, else a small strike on a rooftop |
 | Devil with the body | to the crater | follows any of the above: `ψi read` flies an arc to the crater, dripping blood, and the crater flares when it lands |
 | Devils and thrown lines | top of the screen | the transcript scrolls while following; `ψ` flashes and fragments of the line fall into the crater |
 | Eclipse | sky | editor text matches `/name` with nothing chosen yet |
 
-Which demon a tool gets (`demonFor` gives the strike, `CUT_ART` the drawing):
+Which demon a tool gets (`demonFor` gives the strike; `DEMONS` the model, `cutArt` the drawing):
 
 | Tool | Demon | What it does |
 |---|---|---|
-| read, ls | the demoness (`ART_SUCCUBUS`) | beams from her chest; the person's head bursts |
-| grep, find | the winged fiend (`ART_FIEND`) | eats the limbs, spits them out, lifts the body away with its eyes |
-| write, edit | the imp (`ART_IMP`) | eats the limbs, spits them out, drops the body |
-| bash and the rest | the dragon (`ART_DRAGON`) | the same, from the dragon |
+| read, ls | the demoness (`hook`: slim, hip blades) | beams from her eyes; the person's head bursts |
+| grep, find | the winged fiend (`sweep`) | eats the limbs, spits them out, lifts the body away with its eyes |
+| write, edit | the imp (`slash`: same body at `scale` 0.62) | eats the limbs, spits them out, drops the body |
+| bash and the rest | the dragon (`blast`: wide maw) | the same, from the dragon |
 
-The drawings are other people's ASCII art; their signatures stay in the art.
+The demons are this project's own drawing: one spiky model (`DemonModel`) rasterised into
+braille dots at 44x24 cells, so horns, wings and claws are shared by all four and the shape
+survives at terminal resolution. `ink()` colours it rim-lit — near-black inside, blood red
+at the edge, `EYE` cells lighting up when it attacks — and the eyes double as the anchors of
+the stare (`float`) and the beams (`art.eyes`). Feet sit on the ground row, the mouth is at
+the left edge of the jaw so the body is pulled up beside the head rather than into the chest.
+The art is cached per strike in `ART_CACHE`.
+
+When changing it: keep it a silhouette (dense fill reads as one shape), keep it sharp, and
+keep it this project's own work — the four borrowed drawings it replaced are gone, with
+their signatures.
 
 The city is part of the backdrop (`cityHeights`, `roofs` in `paintBackdrop`): a skyline on
 the horizon to the right of the volcano, with a few lit windows. It scales with the picture
