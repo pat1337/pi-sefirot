@@ -35,14 +35,18 @@ art, and below 61 columns only the text shows.
 - **Tree face** (`panelLines`): title, MODEL, HARDWARE, WORKSPACE, TOOLS, EXTENSIONS,
   SKILLS, PROMPTS, MCP. Each heading is coloured by a sefirah chosen for its meaning; the
   mapping and reasons are in the comment in that function.
-- **Figures face** (`radarLines`): a six-point load shape with no frame, drawn as what is
-  left: a full hexagon while the machine is idle, eaten back toward the centre along each
-  spoke as that reading (CPU, NET down, NET up, MEM, DISK W, DISK R) is used up, down to a
-  small core when everything is at its limit. It is dark red where there is slack and yellow
-  in the sectors a reading is near the limit of. Readings come from `/proc`
-  (`createSampler`); rates use a log scale (`NET_CEILING`, `DISK_CEILING`). The title row
-  carries the selected model (`titleLine`) right-aligned after `π  pi  v…`, cut with an
-  ellipsis when the panel is too narrow for it; it is dropped below ~6 cells of room.
+- **Figures face** (`radarLines`): the load star, a six-pointed star made of two triangles
+  laid across each other, drawn as what is left. Its outline is always whole, in the theme's
+  `dim`. Each point holds the light of one reading (CPU, NET down, NET up, MEM, DISK W,
+  DISK R, clockwise from the top, `STAR_POINTS`): full while the reading is idle, draining
+  from the tip toward the centre as it is used, gone at its limit. An idle machine is a full
+  star and a spent one is a bare outline. The light is dark red at the heart and gold at the
+  tips, and where the two triangles cross their lines are left dark, so a full star still
+  shows both triangles. The labels stand one cell clear of the outline and do not move.
+  Readings come from `/proc` (`createSampler`); rates use a log scale (`NET_CEILING`,
+  `DISK_CEILING`). The title row carries the selected model (`titleLine`) right-aligned
+  after `π  pi  v…`, cut with an ellipsis when the panel is too narrow for it; it is dropped
+  below ~6 cells of room.
 
 Title on `TITLE_ROW`, rule below it, hint on `HINT_ROW`, on both faces.
 

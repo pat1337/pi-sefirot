@@ -15,8 +15,9 @@ ASCII.
 - **Tree face.** The ten sefirot with their Hebrew names and the 22 paths between them,
   coloured after Cordovero. Beside it, a panel with your model, hardware, workspace, tools
   and extensions.
-- **Figures face.** Two horned figures, and beside them a live six-point shape of your
-  machine's load: CPU, memory, network down and up, disk read and write.
+- **Figures face.** Two horned figures, and beside them a live six-pointed star of your
+  machine's load: CPU, memory, network down and up, disk read and write. The star is full
+  while the machine is idle, and each point drains as its reading is used.
 - **Flip it.** Click the coin to turn it over, or drag it and let go to spin it; it slows
   and falls onto a face. Each face has its own theme, and a fast spin flickers the whole
   interface between the two.
@@ -98,7 +99,7 @@ Update with `pi update --extensions`, remove with `pi remove git:github.com/pat1
 
 Platform notes:
 
-- The load shape on the figures face reads `/proc`, so it shows on **Linux** only.
+- The load star on the figures face reads `/proc`, so it shows on **Linux** only.
   Elsewhere that side shows the info panel on both faces.
 - The GPU line in the info panel needs `lspci` (Linux).
 - Hebrew is laid out right-to-left by terminals that support it and left-to-right by those

@@ -5,8 +5,10 @@
  * figures on the other.
  *
  *   Tree face     info panel (model, hardware, tools, extensions), the theme you chose
- *   Figures face  live six-point shape of the machine's load (CPU, memory, network, disk),
- *                 the "hell" theme. The selected model sits on the version line above it.
+ *   Figures face  a live six-pointed star of the machine's load (CPU, memory, network,
+ *                 disk): full while the machine is idle, each point draining as its reading
+ *                 is used. The "hell" theme. The selected model sits on the version line
+ *                 above it.
  *
  * On the figures face a painting of a volcano at dusk sits behind the editor and the footer.
  * While the model is thinking or using tools it rises to fill the screen to the top; when
@@ -810,19 +812,34 @@ const SPOKES: Spoke[] = [
 ];
 
 interface RadarColors {
-	core: RGB; // the shape where a reading has slack
-	body: RGB; // the shape part way used
-	rim: RGB; // the shape where a reading is at its limit
+	core: RGB; // the light at the heart of the star
+	body: RGB; // the light half way out
+	rim: RGB; // the light at the tips
+	frame: RGB; // the bare outline, where the light has been used up
 	name: RGB;
 	value: RGB;
 	hint: RGB;
 }
 
+// The directions of the six points, clockwise from the top like SPOKES. They are written out
+// rather than worked out from angles so that the star's left and right halves, and its top
+// and bottom, come out as exact mirror images.
+const STAR_SIN = Math.sqrt(3) / 2;
+const STAR_POINTS: ReadonlyArray<readonly [number, number]> = [
+	[0, -1],
+	[STAR_SIN, -0.5],
+	[STAR_SIN, 0.5],
+	[0, 1],
+	[-STAR_SIN, 0.5],
+	[-STAR_SIN, -0.5],
+];
+
 /**
- * A six-point radar with no frame, drawn as what is left: a full hexagon while the machine is
- * idle, eaten back toward the centre along each spoke as that reading is used up, until only a
- * small core is left when everything is at its limit. Returns H lines, or undefined when
- * `width` is too narrow for a legible chart.
+ * A six-pointed star, two triangles laid across each other, drawn as what is left. Its outline
+ * is always whole. Inside it each point holds the light of one reading: full while that reading
+ * is idle, draining from the tip toward the heart of the star as the reading is used, and gone
+ * when it is at its limit. An idle machine is a full star; a spent one is a bare outline.
+ * Returns H lines, or undefined when `width` is too narrow for a legible chart.
  */
 function radarLines(
 	width: number,
@@ -831,7 +848,6 @@ function radarLines(
 	colors: RadarColors,
 	hint: boolean,
 ): string[] | undefined {
-	const dotsWide = width * 2;
 	const centerX = width; // in dots
 	const centerY = 12 * 4 + 2; // leaves the title rows above and the hint row below clear
 	const radius = Math.min(30, Math.floor(((width / 2 - RADAR_LABEL) * 2) / Math.cos(Math.PI / 6)));
@@ -840,45 +856,67 @@ function radarLines(
 	const ch = new Array<string>(width * H).fill(" ");
 	const fg = new Array<RGB | null>(width * H).fill(null);
 
-	const point = (spoke: number, r: number): [number, number] => {
-		const a = -Math.PI / 2 + (spoke * Math.PI) / 3;
-		return [centerX + Math.cos(a) * r, centerY + Math.sin(a) * r];
-	};
-	const load = SPOKES.map((_, i) => Math.max(0, Math.min(1, values[i] ?? 0)));
-	// Full at rest, eaten inward as a reading is used up; a small core always remains, so the
-	// shape is still a shape with the machine at its limit.
-	const corners = SPOKES.map((_, i) => point(i, radius * (0.1 + 0.9 * (1 - load[i]))));
-	// How used up the machine is in a given direction, blended between the two nearest spokes.
-	const loadAt = (x: number, y: number) => {
-		const t = (((Math.atan2(y - centerY, x - centerX) + Math.PI / 2) / (Math.PI / 3)) % 6 + 6) % 6;
-		const i = Math.floor(t) % 6;
-		return load[i] * (1 - (t - i)) + load[(i + 1) % 6] * (t - i);
-	};
-	const inside = (x: number, y: number) => {
-		let hit = false;
-		for (let i = 0, j = corners.length - 1; i < corners.length; j = i++) {
-			const [xi, yi] = corners[i];
-			const [xj, yj] = corners[j];
-			if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+	// A triangle is everything within `inner` of the centre along three of the six directions:
+	// the odd ones for the triangle that points up, the even ones for the one that points down.
+	// The sliver added to it puts a dot that sits exactly on an edge inside, on every side alike.
+	const inner = radius / 2 + 1e-6;
+	// How far out from the centre each reading's light still reaches.
+	const level = SPOKES.map((_, i) => radius * (1 - Math.max(0, Math.min(1, values[i] ?? 0))));
+	/** What is at a dot: 0 nothing, 1 the bare outline, 2 light. */
+	const dotAt = (x: number, y: number): 0 | 1 | 2 => {
+		let up = -Infinity;
+		let down = -Infinity;
+		let reach = -Infinity;
+		let spoke = 0; // the point this dot belongs to: the one it lies furthest out along
+		for (let i = 0; i < 6; i++) {
+			const along = (x - centerX) * STAR_POINTS[i][0] + (y - centerY) * STAR_POINTS[i][1];
+			if (i % 2) up = Math.max(up, along);
+			else down = Math.max(down, along);
+			if (along > reach) {
+				reach = along;
+				spoke = i;
+			}
 		}
-		return hit;
+		const inUp = up <= inner;
+		const inDown = down <= inner;
+		if (!inUp && !inDown) return 0;
+		const line = (inUp && up > inner - 1) || (inDown && down > inner - 1); // one dot wide
+		if (reach > level[spoke]) return line ? 1 : 0;
+		// Where the two triangles cross, their lines are left dark in the light, so a full star
+		// still shows both of them and not one flat shape.
+		return line && inUp && inDown ? 0 : 2;
 	};
 
+	let top = H;
+	let bottom = -1;
+	let left = width;
+	let right = -1;
 	for (let row = 0; row < H; row++) {
 		for (let col = 0; col < width; col++) {
 			let bits = 0;
+			let lit = false;
 			for (let y = 0; y < 4; y++) {
 				for (let x = 0; x < 2; x++) {
-					if (inside(col * 2 + x + 0.5, row * 4 + y + 0.5)) bits |= DOT_BITS[y][x];
+					const dot = dotAt(col * 2 + x + 0.5, row * 4 + y + 0.5);
+					if (!dot) continue;
+					bits |= DOT_BITS[y][x];
+					if (dot === 2) lit = true;
 				}
 			}
 			if (!bits) continue;
-			// Heat follows the load, sector by sector: slack stays dark red, and the direction
-			// whose reading is nearly used up glows yellow as the shape is eaten back there.
-			const used = loadAt(col * 2 + 1, row * 4 + 2);
+			top = Math.min(top, row);
+			bottom = Math.max(bottom, row);
+			left = Math.min(left, col);
+			right = Math.max(right, col);
 			ch[row * width + col] = String.fromCharCode(0x2800 + bits);
-			fg[row * width + col] =
-				used < 0.6 ? mix(colors.core, colors.body, used / 0.6) : mix(colors.body, colors.rim, (used - 0.6) / 0.4);
+			// The light is dark red at the heart and gold at the tips, so the brightest of it is
+			// the first to go. What has been used up is left as the outline alone.
+			const out = Math.min(1, Math.hypot(col * 2 + 1 - centerX, row * 4 + 2 - centerY) / radius);
+			fg[row * width + col] = !lit
+				? colors.frame
+				: out < 0.5
+					? mix(colors.core, colors.body, out / 0.5)
+					: mix(colors.body, colors.rim, (out - 0.5) / 0.5);
 		}
 	}
 
@@ -897,21 +935,19 @@ function radarLines(
 		write(start, row, name, colors.name);
 		write(start + name.length + 2, row, value, colors.value);
 	};
+	// The labels stand one cell clear of the star as it was drawn. The outline is always whole,
+	// so they do not move as the readings change.
 	const side = (spoke: number, firstRow: number) => {
-		const [x] = point(spoke, radius);
-		const right = x > centerX;
 		for (const [offset, text, color] of [
 			[0, labels[spoke].name, colors.name],
 			[1, labels[spoke].value, colors.value],
 		] as Array<[number, string, RGB]>) {
-			const col = right ? Math.round(x / 2) + 2 : Math.round(x / 2) - 1 - [...text].length;
-			write(col, firstRow + offset, text, color);
+			write(spoke < 3 ? right + 2 : left - 1 - [...text].length, firstRow + offset, text, color);
 		}
 	};
-	const top = Math.floor((centerY - radius) / 4);
-	const bottom = Math.floor((centerY + radius) / 4);
-	const upper = Math.floor(point(1, radius)[1] / 4);
-	const lower = Math.floor(point(2, radius)[1] / 4);
+	// The rows of the two level edges, which the four side points end on.
+	const upper = Math.floor(Math.ceil(centerY - radius / 2 - 0.5) / 4);
+	const lower = Math.floor(Math.floor(centerY + radius / 2 - 0.5) / 4);
 	centered(top - 1, labels[0].name, labels[0].value);
 	centered(bottom + 1, labels[3].name, labels[3].value);
 	side(1, upper - 1);
@@ -3604,7 +3640,7 @@ export default function (pi: ExtensionAPI) {
 			const sample = createSampler();
 			sample(); // first call only records counters; rates need two
 			let reading: Reading | undefined;
-			let shown: number[] | undefined; // radar shape as drawn, easing toward the reading
+			let shown: number[] | undefined; // the readings as drawn, easing toward the latest ones
 			let radarTimer: ReturnType<typeof setTimeout> | undefined;
 			let lastSample = 0;
 
@@ -3777,6 +3813,7 @@ export default function (pi: ExtensionAPI) {
 					core: [140, 22, 34],
 					body: [255, 64, 48],
 					rim: [255, 206, 96],
+					frame: palette.dim,
 					name: read("muted", palette.dim),
 					value: read("text", IVORY),
 					hint: palette.dim,

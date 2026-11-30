@@ -59,6 +59,13 @@ Header and scrolling
   hold or re-apply a scroll position: it fights the user's scrolling.
 - The title and hint sit on the same rows on both faces (`TITLE_ROW`, `HINT_ROW`).
 
+Load star (figures face)
+- It is a six-pointed star: two triangles, six points, one reading to a point. A filled
+  hexagon or any other solid blob in its place was rejected.
+- It is drawn as what is left: full at rest, each point draining as its reading is used. It
+  never fills in or grows as load rises.
+- The outline stays whole at every load, so it is still a star when the machine is spent.
+
 Painting (figures face)
 - Scrolled up means no painting at all, including behind the chat bar.
 - It stays out of Pi's menus and dialogs.
