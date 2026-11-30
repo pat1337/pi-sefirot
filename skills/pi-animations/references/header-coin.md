@@ -11,8 +11,6 @@ figures; in between it is drawn narrower (`TURN_DETAIL` widths), like a coin see
   Colours are Cordovero's (`COLOR`); several sefirot have a pair (name in the first colour,
   meaning in the second) and Chokhmah's Hebrew name is a rainbow. Paths blend between the
   colours of the two sefirot they join.
-- **Figures face** (`figuresGrid`): braille art in `FIGURES`. Red at the top, fading into
-  the theme's `accent`, then `dim` at the feet (`figureColor`, `readPalette`).
 
 ## Turning
 
@@ -43,10 +41,13 @@ art, and below 61 columns only the text shows.
   star and a spent one is a bare outline. The light is dark red at the heart and gold at the
   tips, and where the two triangles cross their lines are left dark, so a full star still
   shows both triangles. The labels stand one cell clear of the outline and do not move.
-  Readings come from `/proc` (`createSampler`); rates use a log scale (`NET_CEILING`,
-  `DISK_CEILING`). The title row carries the selected model (`titleLine`) right-aligned
-  after `π  pi  v…`, cut with an ellipsis when the panel is too narrow for it; it is dropped
-  below ~6 cells of room.
+  Readings come from `/proc` (`createProcSampler`); rates use a log scale (`NET_CEILING`,
+  `DISK_CEILING`). Where there is no `/proc` (Windows, macOS) `createCpuMemSampler` still
+  reports CPU and memory from node, and the network and disk points read `—` and keep their
+  light, because no portable source for throughput exists there. The star is drawn only once
+  a reading exists, so the first second of the face still shows the info panel. The title
+  row carries the selected model (`titleLine`) right-aligned after `π  pi  v…`, cut with an
+  ellipsis when the panel is too narrow for it; it is dropped below ~6 cells of room.
 
 Title on `TITLE_ROW`, rule below it, hint on `HINT_ROW`, on both faces.
 

@@ -56,7 +56,9 @@ once removed by mistake; do not remove or park any of them without being asked.
 Header and scrolling
 - Pi always starts on the tree face. Do not restore "start on the saved face".
 - A new session opens scrolled to the top of the header, by moving the view **once**. Never
-  hold or re-apply a scroll position: it fights the user's scrolling.
+  hold or re-apply a scroll position: it fights the user's scrolling. On that start page pi's
+  "jump to latest message" marker is hidden (it would sit on the header art, with nothing to
+  jump to); it is pi's again from the first prompt on.
 - The title and hint sit on the same rows on both faces (`TITLE_ROW`, `HINT_ROW`).
 
 Load star (figures face)
@@ -77,9 +79,11 @@ Painting (figures face)
 - Message and tool blocks must not cut the painting into strips; the selected item in a
   menu must stay solid.
 - Nothing cute or cartoonish. Tiny far-off sprites were rejected twice. A tool call is a
-  cutscene: a big ASCII demon takes the scene and kills the person in front of it, with a
-  caption saying what the tool is doing. Bats mean context fill and nothing else, and the
-  city on the horizon gets worse as the context fills.
+  cutscene: the picture cuts to black, a big braille demon takes the scene and kills the
+  person in front of it, with a caption saying what the tool is doing. The demon must read as
+  one sharp silhouette (near-black inside, blood red at the edge, lit eyes), never as a
+  texture over the volcano. Bats mean context fill and nothing else, and the city on the
+  horizon gets worse as the context fills.
 
 Slash-list pictures
 - Exactly as tall as the list, row for row. The `thinking` show is the one exception on

@@ -31,15 +31,16 @@ ASCII.
 - **The city pays for it.** On the horizon is a city, and the fuller the context gets the
   worse things go there: smoke and fires, then bombing, then beams from machines overhead,
   saucers taking people up, meteors, and at the end a mushroom cloud.
-- **Every tool call is a kill.** A caption says what the tool is doing, a demon takes over
-  the screen and kills the person standing in front of it, and a devil carries the body to
-  the crater. Each tool has its demon:
+- **Every tool call is a kill.** The picture cuts to black, a caption says what the tool is
+  doing, a demon takes over the screen and kills the person standing in front of it, and a
+  devil carries the body to the crater. The demons are drawn from one spiky model, rim-lit
+  black and blood red with lit eyes. Each tool has its demon:
 
   | Tool | Demon | How |
   |---|---|---|
-  | read, ls | a demoness | beams from her chest; the head bursts |
+  | read, ls | a demoness | beams from her eyes; the head bursts |
   | grep, find | a winged fiend | eats the limbs, spits them out, lifts the body away with its eyes |
-  | write, edit | an imp | eats the limbs and drops what is left |
+  | write, edit | a small imp | eats the limbs and drops what is left |
   | bash and the rest | a dragon | the same, larger |
 
 - Lines that scroll off the top of the screen are seized by devils and thrown into the
@@ -99,8 +100,9 @@ Update with `pi update --extensions`, remove with `pi remove git:github.com/pat1
 
 Platform notes:
 
-- The load star on the figures face reads `/proc`, so it shows on **Linux** only.
-  Elsewhere that side shows the info panel on both faces.
+- The load star on the figures face reads `/proc` for network and disk throughput, so off
+  **Linux** those four points read `—` and keep their light. CPU and memory are still shown
+  there (from node).
 - The GPU line in the info panel needs `lspci` (Linux).
 - Hebrew is laid out right-to-left by terminals that support it and left-to-right by those
   that do not.
