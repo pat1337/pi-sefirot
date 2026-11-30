@@ -27,8 +27,11 @@ that must not be broken, and how to test a change without touching the real conf
 |---|---|---|
 | Header coin, info panel, load shape | `extensions/sefirot-header.ts` | `references/header-coin.md` |
 | Volcano painting behind the chat bar | same file, "Cave scene" section | `references/painting.md` |
+| Tree instrument under the editor (tree face), Da'at π | same file, "Tree instrument" section | that section's opening comment; `/instrument-demo` with `PI_SEFIROT_DEMO=1` |
 | Pictures beside the slash command list | `extensions/slash-show.ts` | `references/slash-show.md` |
-| Bouncing balls beside the `/model` picker | `extensions/model-balls.ts` | its own opening comment |
+| The six shows the `thinking` picture shuffles through | `extensions/shows/shows.ts` | its own opening comment |
+| Show beside the `/thinking` dialog | `extensions/thinking-show.ts` | its own opening comment |
+| Beating heart beside the `/model` picker | `extensions/model-heart.ts` | its own opening comment |
 | `/settings` maintenance screen | `extensions/maintenance-bay.ts` | its own opening comment |
 | Themes | `themes/sefirot.json`, `themes/hell.json` | `references/header-coin.md` |
 | How the extensions hook into Pi | — | `references/pi-hooks.md` |
@@ -40,10 +43,13 @@ loose there.
 Commands: `/sefirot` flips the coin. `/hell [minimal|rise|full]` sets the painting's size
 (saved in `~/.pi/agent/sefirot-header.json`). `/builtin-header` restores Pi's header.
 `/slash-show` toggles the slash-list pictures. `/maintenance-bay` sets the settings art.
+`/thinking-show` toggles the show beside the thinking dialog, `/model-heart` the one beside
+the model picker.
 
-Both sets of bouncing balls are wanted and stay on: the ones for `thinking` in
-`slash-show.ts`, and `model-balls.ts` (balls beside the `/model` picker, `/model-balls` to
-toggle). They were once removed by mistake; do not remove or park either without being asked.
+The balls for `thinking` in `slash-show.ts` are wanted and stay on, and so is the beating
+heart beside the `/model` picker (`model-heart.ts`, `/model-heart` to toggle; it took the
+place of the bouncing balls that used to sit there, and was asked for by name). They were
+once removed by mistake; do not remove or park any of them without being asked.
 
 ## Rules
 
@@ -69,10 +75,31 @@ Painting (figures face)
   city on the horizon gets worse as the context fills.
 
 Slash-list pictures
-- Exactly as tall as the list, row for row.
+- Exactly as tall as the list, row for row. The `thinking` show is the one exception on
+  purpose: it gets `THINK_MIN_ROWS` rows, so it runs on below a short list.
 - All pictures are centred on one shared stage, so they share a middle column.
 - Position depends only on terminal width, never on which commands are in view.
 - Drawn in the list's own tones (theme `dim`, `muted`, `text`), not their own colours.
+
+Thinking shows
+- Beside the command list, the `thinking` picture is a shuffle of five: the physics balls
+  (as many as the thinking level, faster the higher it is), the terrain flyover, the puzzle
+  cube, the Klein bottle and the double helix (`THINK_SHOWS` in `slash-show.ts`). It moves on
+  every `SHUFFLE_MS` and whenever the highlight moves between thinking levels.
+- The `/thinking` dialog (`thinking-show.ts`) shuffles all six shows in `shows.ts` instead:
+  the ascii-magic balls in a box take the physics balls' place, and the Chladni figures are
+  added. Those two are for the dialog only. Every move of the highlight plays the next one.
+- Both go through `shuffler()`: every show once, in a new order each round, never the same
+  one twice running. Only a real change takes a show from the round (not the dialog closing).
+- Looks, as asked for by name: terrain, cube and helix in ascii-magic's "ASCII" set, the
+  Klein bottle in "Dense ASCII" (`looked()` in `shows.ts`). Balls and Chladni keep their blocks.
+- The shows are resolution independent: they take the box they are given and scale their
+  world to it. They read best at 40x13 or bigger; below about 32x8 the Klein bottle and the
+  Chladni figures stop reading as what they are.
+- Beside the command list they are drawn in the list's tones (brightness of their own
+  palette picks the grey). In the `/thinking` dialog they are drawn in the theme's colours:
+  each show's `tokens` says which theme colour each of its own colours stands for.
+- The ascii-magic notice for the shows is in `extensions/shows/shows.ts`; keep it.
 
 General
 - Do not edit `~/.pi/agent/settings.json` to set up a test. Flipping the coin rewrites the

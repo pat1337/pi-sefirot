@@ -49,9 +49,13 @@ ASCII.
 
 - A solar eclipse while you browse the slash commands.
 - A beating heart on `model`.
-- Bouncing balls on `thinking`: more of them, and faster, the higher the thinking level.
+- A shuffle on `thinking`: bouncing balls (more of them, and faster, the higher the thinking
+  level), a terrain flyover, a puzzle cube and a double helix in ASCII, and a Klein bottle in
+  dense ASCII. Moving between thinking levels plays the next one.
 - A fractal tree that grows and sways on `tree`.
-- Balls that drop in beside the `/model` picker as you move through it.
+- A beating heart beside the `/model` picker that thumps harder as you move through it.
+- Beside the `/thinking` dialog, the same shows in colour, with balls in a box and Chladni
+  figures in the set: every move of the highlight plays the next one.
 
 **And** a maintenance-bay look for `/settings`, two themes (`sefirot` and `hell`), and a
 skill that teaches your own agent how all of it works.
@@ -77,7 +81,8 @@ Update with `pi update --extensions`, remove with `pi remove git:github.com/pat1
 | `/hell [minimal\|rise\|full]` | How much of the screen the volcano takes: only the chat bar, rising while the model works (the default), or always the whole conversation. No argument steps to the next |
 | `/builtin-header` | Bring back Pi's own header for this session |
 | `/slash-show` | Turn the pictures beside the command list off or on |
-| `/model-balls` | Turn the balls beside the model picker off or on |
+| `/model-heart` | Turn the beating heart beside the model picker off or on |
+| `/thinking-show` | Turn the animation beside the thinking dialog off or on |
 | `/maintenance-bay [dense\|blocks]` | Style of the settings screen, or off |
 
 ## Requirements
@@ -111,8 +116,10 @@ why, and a script that starts Pi in tmux against a throwaway config for testing
 
 ```text
 extensions/sefirot-header.ts    the coin, its panels, and the volcano painting
-extensions/slash-show.ts        eclipse, heart, balls and tree beside the command list
-extensions/model-balls.ts       balls beside the /model picker
+extensions/slash-show.ts        eclipse, heart, thinking shows and tree beside the command list
+extensions/model-heart.ts       beating heart beside the /model picker
+extensions/thinking-show.ts     the thinking show beside the /thinking dialog
+extensions/shows/shows.ts       the shows the thinking dialog and the `thinking` picture shuffle through
 extensions/maintenance-bay.ts   the /settings screen
 themes/sefirot.json             theme of the tree face
 themes/hell.json                theme of the figures face

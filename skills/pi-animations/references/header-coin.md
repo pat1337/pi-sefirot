@@ -35,9 +35,11 @@ art, and below 61 columns only the text shows.
 - **Tree face** (`panelLines`): title, MODEL, HARDWARE, WORKSPACE, TOOLS, EXTENSIONS,
   SKILLS, PROMPTS, MCP. Each heading is coloured by a sefirah chosen for its meaning; the
   mapping and reasons are in the comment in that function.
-- **Figures face** (`radarLines`): a six-point load shape with no frame. One solid shape
-  that grows toward each label (CPU, NET down, NET up, MEM, DISK W, DISK R), dark red at
-  the centre and yellow where a reading nears its limit. Readings come from `/proc`
+- **Figures face** (`radarLines`): a six-point load shape with no frame, drawn as what is
+  left: a full hexagon while the machine is idle, eaten back toward the centre along each
+  spoke as that reading (CPU, NET down, NET up, MEM, DISK W, DISK R) is used up, down to a
+  small core when everything is at its limit. It is dark red where there is slack and yellow
+  in the sectors a reading is near the limit of. Readings come from `/proc`
   (`createSampler`); rates use a log scale (`NET_CEILING`, `DISK_CEILING`). The title row
   carries the selected model (`titleLine`) right-aligned after `π  pi  v…`, cut with an
   ellipsis when the panel is too narrow for it; it is dropped below ~6 cells of room.

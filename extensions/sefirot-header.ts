@@ -17,6 +17,14 @@
  * the screen are hurled into the crater by devils (nothing is lost: the transcript has only
  * scrolled). While a slash command is being typed the sky rises and a solar eclipse plays.
  *
+ * On the tree face, while the model works, an instrument sits under the editor: a small Tree
+ * of Life lit by what Pi reports (thinking, answering, tools, errors, cache, context), the
+ * activity of the last minute or so, the end of what the model is thinking or writing, the
+ * run's tools and where its time went. Slow first tokens, long tools and a stalled stream show
+ * in gold. When Pi will not continue on its own the panel folds to one line that sums the run
+ * up. Da'at, which is not counted among the ten, is drawn as π on both trees and brightens as
+ * the context fills. Details in the "Tree instrument" section.
+ *
  * A new session opens scrolled to the top of the header (fullscreen mode), and goes back to
  * following the newest message when the first prompt is sent.
  *
@@ -33,6 +41,8 @@
  *   /sefirot          flip the coin
  *   /hell [size]      how much of the screen the painting takes: minimal, rise (default) or
  *                     full; with no argument, the next one. Remembered between sessions.
+ *   /instrument [mode]  the tree face's instrument: panel (default), line or off; with no
+ *                     argument, the next one. Remembered between sessions.
  *   /builtin-header   restore the built-in header
  */
 import { execFile } from "node:child_process";
@@ -41,7 +51,7 @@ import { cpus, homedir, release, totalmem, type } from "node:os";
 import { basename, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 // ── Motion ───────────────────────────────────────────────────────────────────
 const FRAME_MS = 33;
@@ -179,6 +189,18 @@ const PATHS: Array<[number, number]> = [
 	[6, 8], [7, 8], [5, 8], [6, 9], [7, 9], [8, 9],
 ];
 
+// Da'at, knowledge, is not counted among the ten, so it has no name on the tree: it is a π on
+// the middle pillar below Chokhmah and Binah. Once a prompt has been sent it shows how full the
+// context is (see "Tree instrument").
+const DAAT_ROW = 6;
+
+/** The light of Da'at for a context `fill` full: brighter as it fills, gold and then red near the limit. */
+function daatColor(fill: number, light: number): RGB {
+	const f = Math.max(0, Math.min(1, fill));
+	const hue = f < 0.75 ? IVORY : f < 0.95 ? mix(IVORY, COLOR.gevurahGold, (f - 0.75) / 0.2) : COLOR.gevurah;
+	return shade(hue, light * (0.5 + 0.5 * f));
+}
+
 // ── Cell grid ────────────────────────────────────────────────────────────────
 interface Grid {
 	ch: string[];
@@ -246,7 +268,8 @@ function mix(a: RGB, b: RGB, t: number): RGB {
 }
 
 function shade(color: RGB, light: number): RGB {
-	return [Math.round(color[0] * light), Math.round(color[1] * light), Math.round(color[2] * light)];
+	const v = (n: number) => Math.min(255, Math.round(n * light));
+	return [v(color[0]), v(color[1]), v(color[2])];
 }
 
 const FIGURE_DOTS = (() => {
@@ -266,7 +289,7 @@ const FIGURE_DOTS = (() => {
 })();
 
 /** The tree turned so that its width is `c` of full (1 = facing, 0 = edge-on). */
-function treeGrid(c: number): Grid {
+function treeGrid(c: number, fx?: TreeFx): Grid {
 	const grid = newGrid();
 	const light = 0.4 + 0.6 * c;
 	const x = (s: Sefirah) => AXIS + s.dx * c;
@@ -274,7 +297,8 @@ function treeGrid(c: number): Grid {
 	// Each path runs from the color of one sefirah to the color of the other.
 	const dots = new Uint8Array(DW * DH);
 	const tint = new Float32Array(W * H * 4); // summed r, g, b and sample count per cell
-	for (const [a, b] of PATHS) {
+	PATHS.forEach(([a, b], p) => {
+		const gain = fx ? fx.base + fx.path[p] : 1;
 		const from = SEFIROT[a];
 		const to = SEFIROT[b];
 		const x0 = Math.round(x(from) * 2);
@@ -289,27 +313,30 @@ function treeGrid(c: number): Grid {
 			dots[py * DW + px] = 1;
 			const color = mix(from.color, to.color, i / steps);
 			const cell = ((py >> 2) * W + (px >> 1)) * 4;
-			tint[cell] += color[0];
-			tint[cell + 1] += color[1];
-			tint[cell + 2] += color[2];
+			tint[cell] += color[0] * gain;
+			tint[cell + 1] += color[1] * gain;
+			tint[cell + 2] += color[2] * gain;
 			tint[cell + 3] += 1;
 		}
-	}
+	});
 	dotsToGrid(dots, grid, (row, col) => {
 		const cell = (row * W + col) * 4;
 		const n = tint[cell + 3] || 1;
 		return shade([tint[cell] / n, tint[cell + 1] / n, tint[cell + 2] / n], light * PATH_LIGHT);
 	});
 
-	const dim = shade(ASH, light);
-	const ivory = shade(IVORY, light);
-	for (const s of SEFIROT) {
+	if (c > 0.5) put(grid, AXIS + 0.5, DAAT_ROW, [["π", daatColor(fx?.knowledge ?? 0, light)]]);
+
+	SEFIROT.forEach((s, n) => {
+		const lamp = light * (fx ? fx.base + fx.node[n] : 1);
+		const dim = shade(ASH, lamp);
+		const ivory = shade(IVORY, lamp);
 		const center = x(s) + 0.5;
-		const bright = shade(s.color, light);
-		const soft = shade(s.second ?? mix(s.color, ASH, 0.35), light);
+		const bright = shade(s.color, lamp);
+		const soft = shade(s.second ?? mix(s.color, ASH, 0.35), lamp);
 		if (c > 0.93) {
 			const hebrew: Array<[string, RGB]> = s.rainbow
-				? toCells(s.hebrew).map((cell, i) => [cell, shade(RAINBOW[i % RAINBOW.length], light)])
+				? toCells(s.hebrew).map((cell, i) => [cell, shade(RAINBOW[i % RAINBOW.length], lamp)])
 				: [[s.hebrew, bright]];
 			const parts: Array<[string, RGB]> = [[" ( ", dim], ...hebrew, [" / ", dim], [s.name, ivory]];
 			if (s.inline) parts.push([" / ", dim], [s.meaning, soft]);
@@ -321,7 +348,7 @@ function treeGrid(c: number): Grid {
 		} else {
 			put(grid, center, s.row, [["⣿", bright]]);
 		}
-	}
+	});
 	return grid;
 }
 
@@ -783,8 +810,8 @@ const SPOKES: Spoke[] = [
 ];
 
 interface RadarColors {
-	core: RGB; // the shape at its center
-	body: RGB; // the shape most of the way out
+	core: RGB; // the shape where a reading has slack
+	body: RGB; // the shape part way used
 	rim: RGB; // the shape where a reading is at its limit
 	name: RGB;
 	value: RGB;
@@ -792,9 +819,10 @@ interface RadarColors {
 }
 
 /**
- * A six-point radar with no frame: one solid shape that reaches toward each label as that
- * reading rises, and fills out to a full hexagon when the machine is at its limit. Returns
- * H lines, or undefined when `width` is too narrow for a legible chart.
+ * A six-point radar with no frame, drawn as what is left: a full hexagon while the machine is
+ * idle, eaten back toward the centre along each spoke as that reading is used up, until only a
+ * small core is left when everything is at its limit. Returns H lines, or undefined when
+ * `width` is too narrow for a legible chart.
  */
 function radarLines(
 	width: number,
@@ -816,8 +844,16 @@ function radarLines(
 		const a = -Math.PI / 2 + (spoke * Math.PI) / 3;
 		return [centerX + Math.cos(a) * r, centerY + Math.sin(a) * r];
 	};
-	// Even at rest a small seed remains, so there is always something to grow from.
-	const corners = SPOKES.map((_, i) => point(i, radius * (0.1 + 0.9 * Math.max(0, Math.min(1, values[i] ?? 0)))));
+	const load = SPOKES.map((_, i) => Math.max(0, Math.min(1, values[i] ?? 0)));
+	// Full at rest, eaten inward as a reading is used up; a small core always remains, so the
+	// shape is still a shape with the machine at its limit.
+	const corners = SPOKES.map((_, i) => point(i, radius * (0.1 + 0.9 * (1 - load[i]))));
+	// How used up the machine is in a given direction, blended between the two nearest spokes.
+	const loadAt = (x: number, y: number) => {
+		const t = (((Math.atan2(y - centerY, x - centerX) + Math.PI / 2) / (Math.PI / 3)) % 6 + 6) % 6;
+		const i = Math.floor(t) % 6;
+		return load[i] * (1 - (t - i)) + load[(i + 1) % 6] * (t - i);
+	};
 	const inside = (x: number, y: number) => {
 		let hit = false;
 		for (let i = 0, j = corners.length - 1; i < corners.length; j = i++) {
@@ -837,11 +873,12 @@ function radarLines(
 				}
 			}
 			if (!bits) continue;
-			// Hotter toward the rim: the tips glow when a reading nears its limit.
-			const reach = Math.min(1, Math.hypot(col * 2 + 1 - centerX, row * 4 + 2 - centerY) / radius);
+			// Heat follows the load, sector by sector: slack stays dark red, and the direction
+			// whose reading is nearly used up glows yellow as the shape is eaten back there.
+			const used = loadAt(col * 2 + 1, row * 4 + 2);
 			ch[row * width + col] = String.fromCharCode(0x2800 + bits);
 			fg[row * width + col] =
-				reach < 0.6 ? mix(colors.core, colors.body, reach / 0.6) : mix(colors.body, colors.rim, (reach - 0.6) / 0.4);
+				used < 0.6 ? mix(colors.core, colors.body, used / 0.6) : mix(colors.body, colors.rim, (used - 0.6) / 0.4);
 		}
 	}
 
@@ -1547,6 +1584,7 @@ function createScene(
 	openAtTop: { armed: boolean },
 	slash?: () => void, // called every frame to check whether a slash command is being typed
 	mode: () => SceneMode = () => "rise",
+	tree?: Tree, // the tree face's scene: its sparks are drawn in the same pass
 ): Scene | undefined {
 	// pi mounts: transcript document, then the bottom dock (pending messages, status, widgets,
 	// editor, widgets, footer). The startup listing is the document's second child.
@@ -2267,13 +2305,19 @@ function createScene(
 		return frame;
 	};
 
+	const plainRows = new Map<Renderable, number>();
 	const wrap = (part: Renderable, render: (width: number, plain: (width: number) => string[]) => string[]) => {
 		// An instance property shadows the class method; deleting it restores pi's own render.
 		if (Object.hasOwn(part, "render")) delete (part as { render?: unknown }).render;
 		const plain = part.render.bind(part);
 		original.set(part, plain);
 		// Painted only while the transcript is at its end: scrolled up, the editor and footer are plain.
-		part.render = (width: number) => (on && bandOpen && !dialogOpen() ? render(width, plain) : plain(width));
+		part.render = (width: number) => {
+			if (on && bandOpen && !dialogOpen()) return render(width, plain);
+			const lines = plain(width);
+			plainRows.set(part, lines.length); // the tree face needs to know where the dock starts
+			return lines;
+		};
 		wrapped.push(part);
 	};
 	for (const part of dock) wrap(part, (width) => dockFrame(width).painted.get(part) ?? []);
@@ -2318,6 +2362,11 @@ function createScene(
 				}
 			}
 			let composed = compose(screen, layout, width);
+			if (tree && !on) {
+				let rows = 0;
+				for (const n of plainRows.values()) rows += n;
+				if (rows > 0 && !dialogOpen()) composed = tree.compose(composed, width, composed.length - rows, view?.scrollTop ?? 0);
+			}
 			if (!on || !bandOpen || dockRows === 0 || dialogOpen()) {
 				lastScrollTop = -1;
 				return composed;
@@ -2492,6 +2541,955 @@ function createScene(
 	};
 }
 
+// ── Tree instrument ──────────────────────────────────────────────────────────
+// The tree face's own scene: a panel under the editor that shows what the model is doing
+// while it works. Nothing in it moves unless Pi reported an event or real time passed, and it
+// leaves to Pi's footer what the footer already shows (tokens, cache, cost).
+//
+//       ⢀⡠●⢄⡀      ● thinking · 3.2s · 412 chars · 61 ch/s · turn 2        binah · understanding
+//     ●────π────●      ▅▇█▆▅▃
+//     ●────┼────●    ░░██████▁░░▅██▁▁
+//     │ ⠈⢑⡳●⢞⡊⠁ │    › …where the panel should open and how the lights will know the row
+//     ●────┼────●      they land on, so the dock height is recorded before compose runs
+//      ⠈⠪⢕⠢●⠔⡪⠕⠁     read sefirot-header.ts 0.9s · bash npm test -- --reporte… 2.7s ✗
+//         ⠑●⠊        ▌▌▌▌▌▌▌▌▌▌▌▌  think 12.1s 63% · tools 4.3s 22% · wait 2.8s 16% · 1 error
+//
+//   π 26.3s · 4 turns · 1 error · ░▆▆▆▁▄▄▁▁▁▆  ▂▃▁▆███ · 4 tools, 1 failed · 60 tok/s · think 49% …
+//
+//   row 1  what the model is doing now, for how long, how fast; on the right, the sefirah
+//          that state lights and what its name means
+//   row 2  activity, two rows tall, one column every half second, the newest on the right and
+//   row 3  the half second in progress filling as it arrives: green is thinking, pink answer
+//          text, orange a tool call; a low orange line is a tool running, ░ a request waiting
+//          for its first token, a red ✗ an error
+//   row 4  › the end of what it is thinking, writing or reading right now, on two rows,
+//   row 5    the newest text last
+//   row 6  the tools of this run, in order, with what each worked on, its time and failures
+//   row 7  where the run's time went: a meter of segments, then thinking, tools, writing and
+//          waiting in seconds and shares, the latest time to first token, the context's fill
+//
+// Slow things are shown in gold: a first token that takes longer than SLOW_WAIT_S, a tool
+// that runs longer than SLOW_TOOL_S, and a stream that has sent nothing for QUIET_S.
+//
+// The small tree on the left is the header tree at work, one row for each of its levels.
+// Every path is always there, faintly; a path the session has travelled stays brighter. Each
+// sefirah is one signal:
+//   Keter     a prompt was sent; every turn starts here again (the whole context is read anew)
+//   Chokhmah  a thinking block opened            Binah    thinking text arriving
+//   Chesed    the context grew                   Gevurah  an error, a cut-off, compaction
+//   Tiferet   a turn is running                  Netzach  the request was read from cache
+//   Hod       answer text arriving               Yesod    a tool call being written, then running
+//   Malkuth   text or a tool result landed in the transcript
+// A pulse travels the path between the last event's sefirah and this one's (through Tiferet
+// when the two share no path), and a path that has been travelled stays drawn.
+//
+// Da'at, knowledge, is not one of the ten ("ten and not nine, ten and not eleven", Sefer
+// Yetzirah 1:4), so it has no lamp. It is drawn as π, on the middle pillar where Chokhmah and
+// Binah meet: what the model knows of this conversation is its context, and π brightens as
+// the context fills, turning gold and then red as it nears the limit. The header tree has
+// the same π, below Chokhmah and Binah.
+//
+// First prompt, with the header in view: light runs down the header tree in the traditional
+// order (the lightning flash) and one light leaves each sefirah for its place in the panel.
+// When the run is over (agent_settled: Pi will not retry or go on by itself) the panel folds
+// to a single line that sums it up, stamped with π: its time, turns, "stopped" if it was
+// aborted, errors, the whole run's activity squeezed into a few columns, its tools, the output
+// speed (output tokens over the seconds from each reply's first token to its end, the usual
+// measure of throughput) and where the time went. Should Pi go idle without reporting the end,
+// the panel folds anyway after IDLE_SETTLE_S.
+const TREE_KEY = "sefirot-instrument";
+const TREE_FRAME_MS = 100; // while a run is in progress
+const TREE_FLIGHT_MS = 33; // while the lights are on their way down the screen
+const FLASH_S = 0.6; // the lightning flash, crown to kingdom
+const FLASH_STEP_S = 0.05; // delay from one sefirah to the next
+const TURN_FLASH = 0.6; // strength of the smaller flash that opens every later turn
+const FLIGHT_S = 0.85; // a light's journey from the header to the panel
+const TREE_HOLD_MS = 1500; // the header stays in view this long after the first prompt
+const LAMP_DECAY_S = 0.5; // peak hold: a sefirah snaps bright and fades
+const PATH_DECAY_S = 0.4;
+const LAMP_HELD = 0.55; // a sefirah whose signal is still true (turn running, tool out)
+const WORK_LIGHT = 0.6; // the header tree while a run is in progress, so that what glows shows
+const REST_LIGHT = 0.8; // ... and between runs
+const HEAT_TRAVELS = 32; // travels that bring a path to its full resting light
+const PATH_GHOST = 0.28; // light of a path no pulse has travelled yet, in the small tree
+const BUCKET_S = 0.5; // one column of the activity chart
+const RATE_FLOOR = 60; // characters a second at full height, unless the run is faster
+const HISTORY = 2400; // columns kept: twenty minutes, for the summary's record of the run
+const TAIL_KEEP = 1200; // characters of the latest thinking, call or answer kept for the ticker
+const MINI_W = 13; // the small tree, in cells
+const MINI_H = 7; // ... one row for each level of the tree
+const INSTRUMENT_TREE_MIN = 64; // narrower than this the panel has no small tree
+const INSTRUMENT_MIN = 40; // narrower than this it is a single line
+const INSTRUMENT_SHORT = 24; // ... and so it is in a terminal with fewer rows than this
+const QUIET_S = 6; // a stream that has sent nothing for this long is marked stalled
+const IDLE_SETTLE_S = 1.5; // Pi idle this long while a run is shown: the run ended unseen, so it is summed up
+const SLOW_WAIT_S = 20; // a first token slower than this is shown in gold
+const SLOW_TOOL_S = 60; // ... and a tool that runs longer than this
+const METER = 20; // segments in the meter of where the run's time went
+const RECORD = 24; // columns of the run's record in the summary line
+type InstrumentMode = "panel" | "line" | "off";
+const INSTRUMENT_MODES: InstrumentMode[] = ["panel", "line", "off"];
+
+// Indexes into SEFIROT, and the traditional order.
+const [KETER, BINAH, CHOKHMAH, GEVURAH, CHESED, TIFERET, HOD, NETZACH, YESOD, MALKUTH] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const LIGHTNING = [KETER, CHOKHMAH, BINAH, CHESED, GEVURAH, TIFERET, NETZACH, HOD, YESOD, MALKUTH];
+const RANK = LIGHTNING.reduce((rank, s, i) => {
+	rank[s] = i;
+	return rank;
+}, new Array<number>(10).fill(0));
+const pathKey = (a: number, b: number) => (a < b ? a * 10 + b : b * 10 + a);
+const PATH_OF = new Map(PATHS.map(([a, b], i) => [pathKey(a, b), i]));
+// Cell of each sefirah in the small tree: a row for each level, and the pillars as on the
+// header tree, Binah, Gevurah and Hod on the left, Chokhmah, Chesed and Netzach on the right.
+const MINI_CELL: Array<[number, number]> = [[6, 0], [1, 1], [11, 1], [1, 2], [11, 2], [6, 3], [1, 4], [11, 4], [6, 5], [6, 6]];
+const MINI_DAAT: [number, number] = [6, 1];
+const MINI_AXIS = 6; // column of the middle pillar
+/**
+ * The braille dots of a slanted path in the small tree, from a sefirah on the middle pillar to
+ * one on a side pillar. They are worked out for the left side and mirrored for the right, so
+ * the two halves of the tree match dot for dot.
+ */
+function miniSlant(from: [number, number], to: [number, number]): Array<[number, number]> {
+	const right = Math.max(from[0], to[0]) > MINI_AXIS;
+	const col = (c: number) => (right ? 2 * MINI_AXIS - c : c);
+	// Left of the axis a path meets a cell at its right-hand dots, on the axis at its left-hand ones.
+	const x = (c: number) => (col(c) < MINI_AXIS ? col(c) * 2 + 1 : MINI_AXIS * 2);
+	const [x0, y0, x1, y1] = [x(from[0]), from[1] * 4 + 2, x(to[0]), to[1] * 4 + 2];
+	const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0), 1);
+	const dots: Array<[number, number]> = [];
+	for (let i = 0; i <= steps; i++) {
+		const px = Math.round(x0 + ((x1 - x0) * i) / steps);
+		dots.push([right ? MINI_AXIS * 4 + 1 - px : px, Math.round(y0 + ((y1 - y0) * i) / steps)]);
+	}
+	return dots;
+}
+const BLOCKS = " ▁▂▃▄▅▆▇█";
+const bump = (t: number, width = 0.09) => Math.exp(-((t / width) ** 2));
+
+/** What the model is doing, as far as Pi can tell. */
+type Work = "idle" | "waiting" | "thinking" | "calling" | "tool" | "answering";
+const WORK: Record<Work, { label: string; node: number }> = {
+	idle: { label: "idle", node: MALKUTH },
+	waiting: { label: "waiting for the model", node: KETER },
+	thinking: { label: "thinking", node: BINAH },
+	calling: { label: "writing a tool call", node: YESOD },
+	tool: { label: "running", node: YESOD },
+	answering: { label: "answering", node: HOD },
+};
+
+/** What the header tree should look like right now. Absent until the first prompt. */
+interface TreeFx {
+	stamp: number; // changes whenever the picture would
+	base: number; // light of everything that is not glowing
+	node: Float32Array; // extra light per sefirah
+	path: Float32Array; // extra light per path
+	knowledge: number; // how full the context is, 0 to 1: the light of Da'at
+}
+
+interface Mote {
+	lamp: number; // the sefirah it left, and whose mark it lights in the panel
+	x: number; // where it started, in screen cells
+	y: number;
+	leaves: number; // seconds
+}
+
+interface ToolRun {
+	id: string;
+	name: string;
+	detail: string;
+	from: number;
+	to?: number;
+	failed: boolean;
+}
+
+interface Bucket {
+	think: number; // characters of each kind that arrived in this half second
+	text: number;
+	call: number;
+	tool: boolean; // a tool was running
+	wait: boolean; // a request was out and nothing had come back
+	err: boolean; // something failed
+}
+
+interface ReplyUsage {
+	output?: number;
+	cacheRead?: number;
+	input?: number;
+	cacheWrite?: number;
+}
+
+type Piece = [RGB, string];
+
+interface Tree {
+	/** The tree face is showing (the panel and the lights belong to it alone). */
+	show(on: boolean): void;
+	/** Column of the header art in the last render, -1 when it is not drawn. */
+	header(artLeft: number): void;
+	fx(): TreeFx | undefined;
+	/** Once per frame in fullscreen mode: where the chat bar starts, and the lights in the air. */
+	compose(screen: string[], width: number, dockTop: number, scrollTop: number): string[];
+	/** The panel for a terminal `width` wide and, when known, `rows` tall. */
+	panelLines(width: number, rows?: number): string[];
+	/** A prompt was sent. Returns how long to keep the header in view, in milliseconds. */
+	prompt(): number;
+	turnStart(index: number): void;
+	turnEnd(): void;
+	response(status: number): void;
+	delta(kind: string, text: string, name?: string): void;
+	toolStart(id: string, name: string, detail: string): void;
+	toolOutput(id: string, lastLine: string): void;
+	toolEnd(id: string, isError: boolean): void;
+	messageEnd(usage: ReplyUsage | undefined, stop: string | undefined): void;
+	/** Something held the run back. Compaction lights Gevurah too, but is not counted as an error. */
+	limit(counts?: boolean): void;
+	/** Pi will not continue this run on its own; `aborted` when it was stopped. */
+	settle(aborted?: boolean): void;
+	refresh(): void;
+	dispose(): void;
+}
+
+const emptyBucket = (): Bucket => ({ think: 0, text: 0, call: 0, tool: false, wait: false, err: false });
+
+function createTree(
+	requestRender: () => void,
+	usage: () => { tokens: number; fill: number },
+	mode: () => InstrumentMode,
+	idle: () => boolean,
+): Tree {
+	const started = performance.now();
+	const clock = () => (performance.now() - started) / 1000;
+	const level = new Float32Array(10); // how bright each sefirah is, 0 to 1
+	const held = new Uint8Array(10); // its signal is still true
+	const landed = new Uint8Array(10); // its light has reached the panel
+	const glow = new Float32Array(PATHS.length);
+	const travel = new Float32Array(PATHS.length);
+	let shown = true;
+	let begun = false; // a prompt has been sent in this session
+	let flashAt = -1e9;
+	let flashGain = 0;
+	let working = false;
+	let last = KETER; // where the last pulse ended
+	let stamp = 0;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let lastTick = 0;
+	let geo = { artLeft: -1, width: 0, dockTop: 0, scrollTop: 0 };
+	let withTree = false; // the panel was last drawn with its small tree
+	let motes: Mote[] = [];
+
+	// The run in progress, or the last one.
+	let state: Work = "idle";
+	let since = 0; // when `state` began
+	let spent: Record<Work, number> = { idle: 0, waiting: 0, thinking: 0, calling: 0, tool: 0, answering: 0 };
+	let runFrom = 0;
+	let runTo = 0;
+	let turns = 0;
+	let limits = 0; // errors in this run: failed tools, HTTP errors, replies cut short
+	let firstToken: number | undefined; // seconds the latest request took to start answering
+	let replyFrom: number | undefined; // when the reply in progress sent its first token
+	let streamed = 0; // seconds from each reply's first token to its end, in this run
+	let produced = 0; // output tokens of those replies
+	let lastDelta = 0; // when the stream last sent anything
+	let stopped = false; // the run was aborted
+	let idleSince: number | undefined; // Pi has been idle since, while a run is shown
+	let chars = 0; // characters of the current thinking or answer block
+	let tails = { thinking: "", calling: "", answering: "", tool: "" };
+	let callName = "";
+	let tools: ToolRun[] = [];
+	let fill = 0;
+	let history: Bucket[] = [];
+	let bucket = emptyBucket();
+	let bucketFrom = 0;
+
+	const running = () => tools.filter((t) => t.to === undefined);
+	const enter = (next: Work) => {
+		if (next === state) return;
+		const now = clock();
+		spent[state] += now - since;
+		state = next;
+		since = now;
+	};
+	const roll = (now: number) => {
+		while (now - bucketFrom >= BUCKET_S) {
+			bucket.tool = running().length > 0;
+			bucket.wait = state === "waiting";
+			history.push(bucket);
+			if (history.length > HISTORY) history.shift();
+			bucket = emptyBucket();
+			bucketFrom += BUCKET_S;
+		}
+	};
+	const stop = () => {
+		if (timer) clearTimeout(timer);
+		timer = undefined;
+	};
+	const lampX = (s: number) => (withTree ? 1 + MINI_CELL[s][0] : 1);
+	const launch = (now: number) => {
+		// Only when the header is there to send them: on screen, wide enough to be drawn.
+		if (!shown || mode() === "off" || geo.artLeft < 0 || geo.dockTop <= 0 || geo.scrollTop >= H - 2) {
+			landed.fill(1);
+			return;
+		}
+		SEFIROT.forEach((s, i) => {
+			const y = s.row - geo.scrollTop;
+			if (y < 0 || y >= geo.dockTop) landed[i] = 1;
+			else motes.push({ lamp: i, x: geo.artLeft + AXIS + s.dx, y, leaves: now + 0.1 + RANK[i] * FLASH_STEP_S });
+		});
+	};
+	const tick = () => {
+		timer = undefined;
+		const now = clock();
+		const dt = Math.min(0.2, now - lastTick);
+		lastTick = now;
+		let moving = working;
+		if (working) roll(now);
+		// A run whose end was never reported (it failed before it started) must not stay open.
+		if (working && idle()) {
+			idleSince ??= now;
+			if (now - idleSince > IDLE_SETTLE_S) self.settle();
+		} else {
+			idleSince = undefined;
+		}
+		// The flash runs through the panel's tree as well as the header's.
+		const sinceFlash = now - flashAt;
+		if (sinceFlash < FLASH_S + 0.3) {
+			moving = true;
+			for (let i = 0; i < 10; i++) level[i] = Math.max(level[i], flashGain * bump(sinceFlash - RANK[i] * FLASH_STEP_S));
+		}
+		for (let i = 0; i < 10; i++) {
+			const floor = working && held[i] ? LAMP_HELD : 0;
+			level[i] = Math.max(floor, level[i] * Math.exp(-dt / LAMP_DECAY_S));
+			if (level[i] - floor > 0.02) moving = true;
+			else level[i] = floor;
+		}
+		for (let p = 0; p < glow.length; p++) {
+			glow[p] *= Math.exp(-dt / PATH_DECAY_S);
+			if (glow[p] > 0.02) moving = true;
+			else glow[p] = 0;
+		}
+		motes = motes.filter((m) => {
+			if (now - m.leaves < FLIGHT_S) return true;
+			landed[m.lamp] = 1;
+			level[m.lamp] = 1;
+			return false;
+		});
+		if (motes.length > 0) moving = true;
+		stamp++;
+		requestRender();
+		if (moving) timer = setTimeout(tick, motes.length > 0 ? TREE_FLIGHT_MS : TREE_FRAME_MS);
+	};
+	const kick = () => {
+		stamp++;
+		requestRender();
+		if (timer) return;
+		lastTick = clock();
+		timer = setTimeout(tick, motes.length > 0 ? TREE_FLIGHT_MS : TREE_FRAME_MS);
+	};
+	/** Light a sefirah, and the path the pulse took to reach it from the last one. */
+	const visit = (node: number, strength = 1) => {
+		if (node !== last) {
+			const direct = PATH_OF.get(pathKey(last, node));
+			const legs = direct !== undefined ? [direct] : [PATH_OF.get(pathKey(last, TIFERET)), PATH_OF.get(pathKey(TIFERET, node))];
+			for (const p of legs) {
+				if (p === undefined) continue;
+				glow[p] = 1;
+				travel[p] += 1;
+			}
+			last = node;
+		}
+		level[node] = Math.max(level[node], strength);
+		kick();
+	};
+	const heat = (p: number) => Math.min(1, Math.log2(1 + travel[p]) / Math.log2(1 + HEAT_TRAVELS));
+
+	// ── drawing ──
+	const DIM = shade(ASH, 0.55);
+	const FAINT = shade(ASH, 0.38);
+	const SEP = shade(ASH, 0.48);
+	const GOLD = COLOR.gevurahGold;
+	const RED = COLOR.gevurah;
+	const seconds = (s: number) => (s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m${String(Math.floor(s % 60)).padStart(2, "0")}s`);
+	const count = (n: number) => (n < 1000 ? String(n) : `${(n / 1000).toFixed(1)}k`);
+	const percent = (share: number) => (share > 0 && share < 0.1 ? `${(share * 100).toFixed(1)}%` : `${Math.round(share * 100)}%`);
+	const clean = (text: string) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[\s\x00-\x1f\x7f]+/g, " ");
+	const cellsOf = (text: string) => [...clean(text).trim()];
+	/** Where the end of `cells[0, end)` that fits in `room` cells begins. */
+	const tailStart = (cells: string[], end: number, room: number) => {
+		let used = 0;
+		let i = end;
+		while (i > 0) {
+			const w = visibleWidth(cells[i - 1]);
+			if (used + w > room) break;
+			used += w;
+			i--;
+		}
+		return i;
+	};
+	/** The start of `text` in `room` cells, cut with an ellipsis. */
+	const head = (text: string, room: number) => {
+		const cells = cellsOf(text);
+		if (room < 1) return "";
+		if (tailStart(cells, cells.length, room) === 0) return cells.join("");
+		let out = "";
+		let used = 0;
+		for (const cell of cells) {
+			const w = visibleWidth(cell);
+			if (used + w > room - 1) break;
+			out += cell;
+			used += w;
+		}
+		return `${out}…`;
+	};
+	/** What a tool works on, briefly: a file by its name, a command without the `cd … &&` before it. */
+	const brief = (name: string, detail: string) => {
+		const flat = clean(detail).trim();
+		const path = /^(read|write|edit|ls|view|cat)$/i.test(name) || (!/\s/.test(flat) && flat.includes("/"));
+		if (path) return flat.replace(/\/+$/, "").split("/").pop() || flat;
+		return flat.replace(/^(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+/, "");
+	};
+	const widthOf = (item: Piece[]) => item.reduce((n, [, text]) => n + visibleWidth(text), 0);
+	const draw = (item: Piece[]) => item.map(([color, text]) => paint(color, text)).join("");
+	/** As many of the items as fit, in order, with a faint dot between them. */
+	const pack = (items: Piece[][], room: number) => {
+		let out = "";
+		let used = 0;
+		for (const item of items) {
+			if (item.length === 0) continue;
+			const need = widthOf(item) + (used > 0 ? 3 : 0);
+			if (used + need > room) continue;
+			out += (used > 0 ? paint(SEP, " · ") : "") + draw(item);
+			used += need;
+		}
+		return out;
+	};
+	const elapsed = (which: Work, now: number) => spent[which] + (state === which ? now - since : 0);
+	const rate = () => {
+		const recent = history.slice(-2);
+		if (recent.length === 0) return 0;
+		return recent.reduce((n, b) => n + b.think + b.text + b.call, 0) / (recent.length * BUCKET_S);
+	};
+	/** The kind of text most of a column was: thinking, answer or tool call. */
+	const kindOf = (b: { think: number; text: number; call: number }) =>
+		b.think >= b.text && b.think >= b.call ? BINAH : b.text >= b.call ? HOD : YESOD;
+	const streaming = () => state === "thinking" || state === "answering" || state === "calling";
+
+	const nowLine = (room: number, now: number) => {
+		const { label, node } = WORK[state];
+		const sefirah = SEFIROT[node];
+		const out = running();
+		let what = label;
+		if (state === "calling" && callName) what = `writing a call to ${callName}`;
+		if (state === "tool") what = out.length > 1 ? `running ${out.length} tools` : `running ${out[0]?.name ?? "a tool"}`;
+		const inState = now - since;
+		const slow = (state === "waiting" && inState > SLOW_WAIT_S) || (state === "tool" && inState > SLOW_TOOL_S);
+		const quiet = streaming() && now - lastDelta > QUIET_S;
+		const items: Piece[][] = [[[shade(sefirah.color, 0.45 + 0.55 * Math.max(level[node], 0.4)), "● "], [sefirah.color, what]]];
+		items.push([[slow ? GOLD : IVORY, seconds(inState)]]);
+		if (quiet) items.push([[GOLD, `stream stalled ${seconds(now - lastDelta)}`]]);
+		if ((state === "thinking" || state === "answering") && chars > 0) items.push([[DIM, `${count(chars)} chars`]]);
+		const speed = rate();
+		if (!quiet && speed > 0 && streaming()) items.push([[DIM, `${Math.round(speed)} ch/s`]]);
+		if (state === "tool" && out.length === 1 && out[0].detail) items.push([[DIM, head(brief(out[0].name, out[0].detail), 40)]]);
+		if (turns > 0) items.push([[DIM, `turn ${turns}`]]);
+		const left = pack(items, room);
+		// On the right, where room is left: the sefirah this state lights, and what its name means.
+		const name: Piece[] = [[shade(sefirah.color, 0.62), sefirah.name.toLowerCase()]];
+		for (const right of [[...name, [FAINT, ` · ${sefirah.meaning.toLowerCase()}`]] as Piece[], name]) {
+			const gap = room - visibleWidth(left) - widthOf(right);
+			if (gap >= 3) return left + " ".repeat(gap) + draw(right);
+		}
+		return left;
+	};
+	/** Two rows of activity, one column for every half second, the newest on the right. */
+	const chart = (room: number): [string, string] => {
+		// The half second in progress is the last column, and fills as its text arrives.
+		const live: Bucket = { ...bucket, tool: running().length > 0, wait: state === "waiting" };
+		const view = [...(room > 1 ? history.slice(-(room - 1)) : []), live];
+		let peak = RATE_FLOOR * BUCKET_S;
+		for (const b of view) peak = Math.max(peak, b.think + b.text + b.call);
+		let top = "";
+		let bottom = "";
+		for (const b of view) {
+			const total = b.think + b.text + b.call;
+			const mark = b.err ? paint(RED, "✗") : " ";
+			if (total === 0) {
+				top += mark;
+				bottom += b.tool ? paint(shade(SEFIROT[YESOD].color, 0.55), "▁") : b.wait ? paint(FAINT, "░") : " ";
+				continue;
+			}
+			const color = SEFIROT[kindOf(b)].color;
+			const height = Math.max(1, Math.min(16, Math.round((total / peak) * 16)));
+			// Lit from above: the top of a bar is its brightest part.
+			if (height > 8) {
+				top += paint(mix(color, IVORY, 0.2), BLOCKS[height - 8]);
+				bottom += paint(shade(color, 0.7), BLOCKS[8]);
+			} else {
+				top += mark;
+				bottom += paint(color, BLOCKS[height]);
+			}
+		}
+		return [top, bottom];
+	};
+	/** The end of what is arriving right now, on two rows: the newest text ends the second. */
+	const ticker = (room: number): [string, string] => {
+		const out = running();
+		const source = state === "tool" ? tails.tool || out[out.length - 1]?.detail || "" : streaming() ? tails[state as "thinking" | "calling" | "answering"] : "";
+		const cells = cellsOf(source);
+		const width = room - 2;
+		if (cells.length === 0 || width < 8) return [paint(FAINT, "›"), ""];
+		const mark = paint(shade(SEFIROT[WORK[state].node].color, 0.75), "›");
+		const tone = shade(IVORY, state === "answering" ? 0.55 : 0.8);
+		let split = tailStart(cells, cells.length, width);
+		if (split === 0) return [`${mark} ${paint(tone, cells.join(""))}`, ""];
+		// The second row starts at a word when there is one close by.
+		if (cells[split - 1] !== " ") {
+			const space = cells.indexOf(" ", split);
+			if (space !== -1 && space - split < 16) split = space + 1;
+		}
+		let end = split;
+		while (end > 0 && cells[end - 1] === " ") end--;
+		const from = tailStart(cells, end, width);
+		const first = from === 0 ? cells.slice(0, end).join("") : `…${cells.slice(tailStart(cells, end, width - 1), end).join("")}`;
+		return [`${mark} ${paint(tone, first)}`, `  ${paint(tone, cells.slice(split).join(""))}`];
+	};
+	const toolLine = (room: number, now: number) => {
+		if (tools.length === 0) return paint(FAINT, "no tools yet");
+		// The newest are kept when they do not all fit, after a count of the ones left out.
+		const items: Piece[][] = [];
+		let used = 0;
+		for (let i = tools.length - 1; i >= 0; i--) {
+			const t = tools[i];
+			const live = t.to === undefined;
+			const item: Piece[] = [[live ? SEFIROT[YESOD].color : t.failed ? RED : DIM, t.name]];
+			const what = brief(t.name, t.detail);
+			if (what) item.push([live ? shade(IVORY, 0.62) : FAINT, ` ${head(what, live ? 32 : 22)}`]);
+			const time = (t.to ?? now) - t.from;
+			item.push([live ? (time > SLOW_TOOL_S ? GOLD : IVORY) : DIM, ` ${seconds(time)}`]);
+			if (t.failed) item.push([RED, " ✗"]);
+			const need = widthOf(item) + (items.length > 0 ? 3 : 0);
+			const reserve = i > 0 ? 3 + `+${i}`.length : 0;
+			if (used + need + reserve > room) {
+				items.unshift([[FAINT, `+${i + 1}`]]);
+				break;
+			}
+			items.unshift(item);
+			used += need;
+		}
+		return pack(items, room);
+	};
+	/** Where the run's time went. */
+	const parts = (now: number) =>
+		[
+			{ name: "think", node: BINAH, t: elapsed("thinking", now) },
+			{ name: "tools", node: YESOD, t: elapsed("tool", now) + elapsed("calling", now) },
+			{ name: "write", node: HOD, t: elapsed("answering", now) },
+			{ name: "wait", node: KETER, t: elapsed("waiting", now) },
+		].filter((p) => p.t >= 0.05);
+	// Keter's white would outshine the rest: waiting is drawn in a quieter ivory.
+	const partColor = (node: number) => (node === KETER ? shade(IVORY, 0.7) : SEFIROT[node].color);
+	const split = (now: number, light = 1, withSeconds = true): Piece[][] => {
+		const total = Math.max(0.001, (working ? now : runTo) - runFrom);
+		return parts(now).map((p): Piece[] => [
+			[shade(partColor(p.node), 0.85 * light), p.name],
+			...(withSeconds ? [[shade(IVORY, light), ` ${seconds(p.t)}`] as Piece] : []),
+			[shade(DIM, light), ` ${percent(p.t / total)}`],
+		]);
+	};
+	/** The same shares as a row of segments, like the level meter on a stereo. */
+	const meter = (now: number, cells: number): Piece[] => {
+		const all = parts(now);
+		const total = all.reduce((n, p) => n + p.t, 0);
+		if (total <= 0 || cells < 6) return [];
+		const exact = all.map((p) => (p.t / total) * cells);
+		const given = exact.map(Math.floor);
+		let left = cells - given.reduce((a, b) => a + b, 0);
+		const order = exact.map((e, i) => [e - Math.floor(e), i] as const).sort((a, b) => b[0] - a[0]);
+		for (const [, i] of order) {
+			if (left <= 0) break;
+			given[i]++;
+			left--;
+		}
+		return all.flatMap((p, i): Piece[] => (given[i] > 0 ? [[partColor(p.node), "▌".repeat(given[i])]] : []));
+	};
+	const errors = (light = 1): Piece[] => [[shade(RED, light), `${limits} ${limits === 1 ? "error" : "errors"}`]];
+	const budgetLine = (room: number, now: number) => {
+		const items = split(now);
+		if (firstToken !== undefined) items.push([[DIM, "first token "], [firstToken > SLOW_WAIT_S ? GOLD : IVORY, seconds(firstToken)]]);
+		if (limits > 0) items.push(errors());
+		items.push([[FAINT, `context ${percent(fill)}`]]);
+		const bar = meter(now, Math.min(METER, Math.floor(room / 7)));
+		if (bar.length === 0) return pack(items, room);
+		const barWidth = widthOf(bar) + 2;
+		return `${draw(bar)}  ${pack(items, room - barWidth)}`;
+	};
+	/** The whole run in a row: the activity chart squeezed into `cells` columns. */
+	const record = (cells: number): Piece[] => {
+		const n = history.length;
+		if (n === 0 || cells < 6) return [];
+		const columns = Math.min(cells, n);
+		const groups: Array<{ think: number; text: number; call: number; tool: boolean; wait: boolean; per: number }> = [];
+		let peak = 0;
+		for (let c = 0; c < columns; c++) {
+			const from = Math.floor((c * n) / columns);
+			const to = Math.floor(((c + 1) * n) / columns);
+			const g = { think: 0, text: 0, call: 0, tool: false, wait: false, per: 0 };
+			for (let i = from; i < to; i++) {
+				const b = history[i];
+				g.think += b.think;
+				g.text += b.text;
+				g.call += b.call;
+				g.tool ||= b.tool;
+				g.wait ||= b.wait;
+			}
+			// Per half second, so that columns made of more of them do not stand taller.
+			g.per = (g.think + g.text + g.call) / Math.max(1, to - from);
+			peak = Math.max(peak, g.per);
+			groups.push(g);
+		}
+		return groups.map((g): Piece => {
+			if (g.per === 0) return g.tool ? [shade(SEFIROT[YESOD].color, 0.55), "▁"] : [FAINT, g.wait ? "░" : " "];
+			return [SEFIROT[kindOf(g)].color, BLOCKS[Math.max(1, Math.min(8, Math.round((g.per / peak) * 8)))]];
+		});
+	};
+	const summary = (room: number, now: number) => {
+		const failed = tools.filter((t) => t.failed).length;
+		const items: Piece[][] = [[[shade(SEFIROT[MALKUTH].color, 0.9), "π "], [DIM, seconds(runTo - runFrom)]]];
+		items.push([[DIM, `${turns} ${turns === 1 ? "turn" : "turns"}`]]);
+		if (stopped) items.push([[GOLD, "stopped"]]);
+		if (limits > 0) items.push(errors(0.8));
+		items.push(record(Math.min(RECORD, Math.floor(room / 6))));
+		if (tools.length > 0) {
+			const item: Piece[] = [[DIM, `${tools.length} ${tools.length === 1 ? "tool" : "tools"}`]];
+			if (failed > 0) item.push([shade(RED, 0.8), `, ${failed} failed`]);
+			items.push(item);
+		}
+		if (produced > 0 && streamed >= 0.5) items.push([[DIM, `${Math.round(produced / streamed)} tok/s`]]);
+		items.push(...split(now, 0.7, false));
+		return pack(items, room);
+	};
+	/** The header tree in small: a mark for each sefirah, every path, and π for Da'at. */
+	const mini = (): string[] => {
+		const dw = MINI_W * 2;
+		const size = MINI_W * MINI_H;
+		const marks = new Map<number, Piece>();
+		MINI_CELL.forEach(([col, row], i) => {
+			// A sefirah whose light has not come down from the header yet is an empty ring.
+			marks.set(row * MINI_W + col, landed[i] ? [shade(SEFIROT[i].color, 0.45 + 0.55 * level[i]), "●"] : [shade(ASH, 0.5), "◦"]);
+		});
+		marks.set(MINI_DAAT[1] * MINI_W + MINI_DAAT[0], [daatColor(fill, 1), "π"]);
+		// The straight paths (the three pillars and the three bars across) are ruled lines; the
+		// slanted ones are braille dots and pass under the rules. Where paths share a cell, the
+		// brighter one colors it.
+		const rule = new Uint8Array(size); // 1 a bar runs through the cell, 2 a pillar
+		const ruleTint = new Array<RGB | null>(size).fill(null);
+		const ruleRank = new Float32Array(size);
+		const dots = new Uint8Array(dw * MINI_H * 4);
+		const dotTint = new Array<RGB | null>(size).fill(null);
+		const dotRank = new Float32Array(size);
+		PATHS.forEach(([a, b], p) => {
+			const [c0, r0] = MINI_CELL[a];
+			const [c1, r1] = MINI_CELL[b];
+			const light = Math.min(1, PATH_GHOST + 0.22 * heat(p) + 0.6 * glow[p]);
+			const hue = (t: number) => shade(mix(SEFIROT[a].color, SEFIROT[b].color, t), light);
+			if (c0 === c1 || r0 === r1) {
+				const steps = Math.max(Math.abs(c1 - c0), Math.abs(r1 - r0));
+				for (let i = 1; i < steps; i++) {
+					const cell = (r0 + Math.sign(r1 - r0) * i) * MINI_W + c0 + Math.sign(c1 - c0) * i;
+					if (marks.has(cell)) continue;
+					rule[cell] |= r0 === r1 ? 1 : 2;
+					if (light > ruleRank[cell]) {
+						ruleRank[cell] = light;
+						ruleTint[cell] = hue(i / steps);
+					}
+				}
+				return;
+			}
+			const slant = miniSlant(MINI_CELL[a], MINI_CELL[b]);
+			slant.forEach(([px, py], i) => {
+				const cell = (py >> 2) * MINI_W + (px >> 1);
+				if (marks.has(cell)) return;
+				dots[py * dw + px] = 1;
+				if (light > dotRank[cell]) {
+					dotRank[cell] = light;
+					dotTint[cell] = hue(i / Math.max(1, slant.length - 1));
+				}
+			});
+		});
+		const lines: string[] = [];
+		for (let row = 0; row < MINI_H; row++) {
+			let out = "";
+			for (let col = 0; col < MINI_W; col++) {
+				const cell = row * MINI_W + col;
+				const mark = marks.get(cell);
+				if (mark) {
+					out += paint(mark[0], mark[1]);
+					continue;
+				}
+				const ruled = rule[cell];
+				const ruleColor = ruleTint[cell];
+				if (ruled && ruleColor) {
+					out += paint(ruleColor, ruled === 3 ? "┼" : ruled === 2 ? "│" : "─");
+					continue;
+				}
+				let bits = 0;
+				for (let y = 0; y < 4; y++) for (let x = 0; x < 2; x++) if (dots[(row * 4 + y) * dw + col * 2 + x]) bits |= DOT_BITS[y][x];
+				const tint = dotTint[cell];
+				out += bits && tint ? paint(tint, String.fromCharCode(0x2800 + bits)) : " ";
+			}
+			lines.push(out);
+		}
+		return lines;
+	};
+
+	const self: Tree = {
+		show(next) {
+			if (next === shown) return;
+			shown = next;
+			stamp++;
+			requestRender();
+		},
+		header(artLeft) {
+			geo.artLeft = artLeft;
+		},
+		fx() {
+			if (!begun) return undefined;
+			const fx: TreeFx = { stamp, base: working ? WORK_LIGHT : REST_LIGHT, node: new Float32Array(10), path: new Float32Array(PATHS.length), knowledge: fill };
+			for (let i = 0; i < 10; i++) fx.node[i] = level[i] * 0.9;
+			for (let p = 0; p < PATHS.length; p++) fx.path[p] = glow[p] * 1.1 + heat(p) * 0.35;
+			const sinceFlash = clock() - flashAt;
+			if (sinceFlash < FLASH_S + 0.3) {
+				for (let k = 0; k + 1 < LIGHTNING.length; k++) {
+					// Binah to Chesed has no path: the flash crosses the gap.
+					const p = PATH_OF.get(pathKey(LIGHTNING[k], LIGHTNING[k + 1]));
+					if (p !== undefined) fx.path[p] += flashGain * bump(sinceFlash - (k + 0.5) * FLASH_STEP_S);
+				}
+			}
+			return fx;
+		},
+		compose(screen, width, dockTop, scrollTop) {
+			geo = { ...geo, width, dockTop, scrollTop };
+			if (!shown || motes.length === 0) return screen;
+			const now = clock();
+			const rows = new Map<number, Map<number, [string, RGB]>>();
+			for (const m of motes) {
+				// A head and two fading steps behind it.
+				for (let k = 0; k < 3; k++) {
+					const u = (now - m.leaves) / FLIGHT_S - k * 0.045;
+					if (u <= 0 || u >= 1) continue;
+					const ease = u < 0.5 ? 4 * u * u * u : 1 - (-2 * u + 2) ** 3 / 2;
+					const col = Math.round(m.x + (lampX(m.lamp) - m.x) * ease);
+					const row = Math.round(m.y + (dockTop - 0.5 - m.y) * u * u);
+					if (row < 0 || row >= dockTop || col < 0 || col >= width) continue;
+					let letters = rows.get(row);
+					if (!letters) rows.set(row, (letters = new Map()));
+					if (!letters.has(col)) letters.set(col, ["●•·"[k], shade(SEFIROT[m.lamp].color, [1, 0.6, 0.35][k])]);
+				}
+			}
+			if (rows.size === 0) return screen;
+			const out = [...screen];
+			for (const [row, letters] of rows) {
+				if (row < out.length && !/\x1b_G|\x1b\]1337;/.test(out[row])) out[row] = writeLetters(out[row], width, letters);
+			}
+			return out;
+		},
+		panelLines(width, rows) {
+			const how = mode();
+			if (!shown || !begun || how === "off" || width < 12) return [];
+			const now = clock();
+			// Every line is cut to the width, whatever went into it: a line that is too wide breaks the screen.
+			const fit = (line: string) => truncateToWidth(line, width, "");
+			withTree = false;
+			if (!working) return [fit(` ${summary(width - 2, now)}`)];
+			const cramped = rows !== undefined && rows < INSTRUMENT_SHORT;
+			if (how === "line" || width < INSTRUMENT_MIN || cramped) return [fit(` ${nowLine(width - 2, now)}`)];
+			withTree = width >= INSTRUMENT_TREE_MIN;
+			const room = width - 2 - (withTree ? MINI_W + 2 : 0);
+			const [top, bottom] = chart(room);
+			const [first, second] = ticker(room);
+			const lines = [nowLine(room, now), top, bottom, first, second, toolLine(room, now), budgetLine(room, now)];
+			const tree = withTree ? mini() : undefined;
+			return lines.map((line, i) => fit(` ${tree ? `${tree[i]}  ` : ""}${line}`));
+		},
+		prompt() {
+			const now = clock();
+			const first = !begun;
+			begun = true;
+			working = true;
+			last = KETER;
+			fill = usage().fill;
+			spent = { idle: 0, waiting: 0, thinking: 0, calling: 0, tool: 0, answering: 0 };
+			state = "waiting";
+			since = now;
+			runFrom = now;
+			turns = 0;
+			limits = 0;
+			chars = 0;
+			firstToken = undefined;
+			replyFrom = undefined;
+			streamed = 0;
+			produced = 0;
+			lastDelta = now;
+			stopped = false;
+			idleSince = undefined;
+			tails = { thinking: "", calling: "", answering: "", tool: "" };
+			tools = [];
+			history = [];
+			bucket = emptyBucket();
+			bucketFrom = now;
+			flashAt = now;
+			flashGain = first ? 1 : TURN_FLASH;
+			level[KETER] = 1;
+			let hold = 0;
+			if (first) {
+				launch(now);
+				if (motes.length > 0) hold = TREE_HOLD_MS;
+			}
+			kick();
+			return hold;
+		},
+		turnStart(index) {
+			turns = index + 1;
+			held[TIFERET] = 1;
+			// The model reads the whole context again from the top: every turn starts at the crown.
+			last = KETER;
+			const now = clock();
+			if (now - flashAt > 1) {
+				flashAt = now;
+				flashGain = TURN_FLASH;
+			}
+			if (running().length === 0) enter("waiting");
+			kick();
+		},
+		turnEnd() {
+			held[TIFERET] = 0;
+			fill = usage().fill;
+			kick();
+		},
+		response(status) {
+			if (status >= 400) self.limit();
+		},
+		delta(kind, text, name) {
+			if (!working || !/^(thinking|text|toolcall)_(start|delta)$/.test(kind)) return;
+			const now = clock();
+			roll(now);
+			if (state === "waiting") {
+				firstToken = now - since;
+				replyFrom = now;
+			}
+			lastDelta = now;
+			const size = text.length;
+			if (kind === "thinking_start" || kind === "thinking_delta") {
+				if (kind === "thinking_start" || state !== "thinking") {
+					if (kind === "thinking_start") {
+						chars = 0;
+						tails.thinking = "";
+					}
+					enter("thinking");
+				}
+				if (kind === "thinking_start") return visit(CHOKHMAH);
+				chars += size;
+				bucket.think += size;
+				tails.thinking = (tails.thinking + text).slice(-TAIL_KEEP);
+				visit(BINAH, 0.5 + Math.min(0.5, size / 40));
+			} else if (kind === "text_start" || kind === "text_delta") {
+				if (state !== "answering") {
+					chars = 0;
+					tails.answering = "";
+					enter("answering");
+				}
+				if (kind === "text_start") return;
+				chars += size;
+				bucket.text += size;
+				tails.answering = (tails.answering + text).slice(-TAIL_KEEP);
+				visit(HOD, 0.5 + Math.min(0.5, size / 40));
+				visit(MALKUTH, 0.7);
+			} else if (kind === "toolcall_start" || kind === "toolcall_delta") {
+				if (kind === "toolcall_start" || state !== "calling") {
+					tails.calling = "";
+					callName = "";
+					if (running().length === 0) enter("calling");
+				}
+				if (name) callName = name;
+				bucket.call += size;
+				tails.calling = (tails.calling + text).slice(-TAIL_KEEP);
+				visit(YESOD, kind === "toolcall_start" ? 1 : 0.6);
+			}
+		},
+		toolStart(id, name, detail) {
+			if (!working) return;
+			tools.push({ id, name, detail, from: clock(), failed: false });
+			tails.tool = "";
+			held[YESOD] = 1;
+			enter("tool");
+			visit(YESOD);
+		},
+		toolOutput(id, lastLine) {
+			if (lastLine && tools.some((t) => t.id === id && t.to === undefined)) tails.tool = lastLine;
+		},
+		toolEnd(id, isError) {
+			const run = tools.find((t) => t.id === id && t.to === undefined) ?? running()[0];
+			if (run) {
+				run.to = clock();
+				run.failed = isError;
+			}
+			if (running().length === 0) {
+				held[YESOD] = 0;
+				if (working) enter("waiting"); // the result goes back to the model
+			}
+			if (isError) self.limit();
+			if (working) visit(MALKUTH); // the result lands in the transcript
+		},
+		messageEnd(reply, stopReason) {
+			if (working && replyFrom !== undefined && (reply?.output ?? 0) > 0) {
+				produced += reply?.output ?? 0;
+				streamed += clock() - replyFrom;
+			}
+			replyFrom = undefined;
+			const read = reply?.cacheRead ?? 0;
+			const sent = (reply?.input ?? 0) + read + (reply?.cacheWrite ?? 0);
+			if (sent > 0 && read > 0) level[NETZACH] = Math.max(level[NETZACH], read / sent);
+			const before = fill;
+			fill = usage().fill;
+			if (fill > before) level[CHESED] = 1;
+			if (stopReason === "length" || stopReason === "error") self.limit();
+			kick();
+		},
+		limit(counts = true) {
+			if (working && counts) {
+				limits++;
+				bucket.err = true;
+			}
+			visit(GEVURAH);
+		},
+		settle(aborted = false) {
+			if (!working) return;
+			stopped = aborted;
+			const now = clock();
+			roll(now);
+			// The last half second, cut short, still belongs in the record of the run.
+			if (bucket.think + bucket.text + bucket.call > 0 || bucket.err) {
+				history.push(bucket);
+				if (history.length > HISTORY) history.shift();
+				bucket = emptyBucket();
+			}
+			enter("idle");
+			working = false;
+			runTo = now;
+			held.fill(0);
+			for (const t of running()) t.to = now;
+			kick();
+		},
+		refresh() {
+			stamp++;
+			requestRender();
+		},
+		dispose() {
+			stop();
+			motes = [];
+		},
+	};
+	return self;
+}
+
 // ── Extension ────────────────────────────────────────────────────────────────
 interface HeaderControl {
 	busy(): void;
@@ -2512,14 +3510,18 @@ export default function (pi: ExtensionAPI) {
 	const machine = readMachine();
 	let control: HeaderControl | undefined;
 	let enabled = true;
+	let demoUntil = 0; // while /instrument-demo plays, Pi being idle does not end the run on screen
 	let backgroundSet = false;
 	let scene: Scene | undefined;
+	let tree: Tree | undefined;
 	// The painting's size is a choice that outlives the session; it is kept in its own small file.
 	const modeFile = join(getAgentDir(), "sefirot-header.json");
 	let sceneMode: SceneMode = "rise";
+	let instrumentMode: InstrumentMode = "panel"; // the tree face's panel under the editor
 	try {
-		const saved = JSON.parse(readFileSync(modeFile, "utf8")).scene;
-		if (SCENE_MODES.includes(saved)) sceneMode = saved;
+		const saved = JSON.parse(readFileSync(modeFile, "utf8"));
+		if (SCENE_MODES.includes(saved.scene)) sceneMode = saved.scene;
+		if (INSTRUMENT_MODES.includes(saved.instrument)) instrumentMode = saved.instrument;
 	} catch {
 		// no file yet: the default stands
 	}
@@ -2536,7 +3538,8 @@ export default function (pi: ExtensionAPI) {
 		if (ctx.mode !== "tui" || !enabled) return;
 		ctx.ui.setHeader((tui, theme) => {
 			scene?.dispose();
-			scene = createScene(tui as unknown as Parameters<typeof createScene>[0], () => {
+			tree?.dispose();
+			const contextUse = () => {
 				try {
 					const used = ctx.getContextUsage();
 					const tokens = used?.tokens ?? 0;
@@ -2545,7 +3548,18 @@ export default function (pi: ExtensionAPI) {
 				} catch {
 					return { tokens: 0, fill: 0 };
 				}
-			}, openAtTop, () => {
+			};
+			const isIdle = () => {
+				if (performance.now() < demoUntil) return false;
+				try {
+					return ctx.isIdle();
+				} catch {
+					return false; // a context from a replaced session: say nothing
+				}
+			};
+			const lamps = createTree(() => tui.requestRender(), contextUse, () => instrumentMode, isIdle);
+			tree = lamps;
+			scene = createScene(tui as unknown as Parameters<typeof createScene>[0], contextUse, openAtTop, () => {
 				// "/" followed by the start of a command name, nothing chosen yet.
 				let text = "";
 				try {
@@ -2554,7 +3568,10 @@ export default function (pi: ExtensionAPI) {
 					// no editor to ask (a dialog is open): treat as no command
 				}
 				scene?.eclipse(/^\/[^\s]*$/.test(text));
-			}, () => sceneMode);
+			}, () => sceneMode, lamps);
+			ctx.ui.setWidget(TREE_KEY, (panelTui) => ({ render: (width: number) => lamps.panelLines(width, panelTui.terminal.rows), invalidate() {} }), {
+				placement: "belowEditor",
+			});
 			ctx.ui.setWidget(SCENE_KEY, () => ({ render: () => scene?.bandLines() ?? [], invalidate() {} }));
 			const fullscreen = (tui as unknown as Record<symbol, unknown>)[VIEWPORT_TUI] === true;
 			const themeName = () => ctx.ui.theme.name;
@@ -2591,10 +3608,17 @@ export default function (pi: ExtensionAPI) {
 			let radarTimer: ReturnType<typeof setTimeout> | undefined;
 			let lastSample = 0;
 
+			let effect: { stamp: number; lines: string[] } | undefined; // the tree as last drawn with effects
 			const art = (): string[] => {
 				const cosine = Math.cos(angle);
 				const step = Math.round(Math.abs(cosine) * TURN_DETAIL);
 				const tree = cosine >= 0;
+				// Facing the viewer, the tree shows what the session has done to it.
+				const fx = tree && step === TURN_DETAIL ? lamps.fx() : undefined;
+				if (fx) {
+					if (effect?.stamp !== fx.stamp) effect = { stamp: fx.stamp, lines: gridToLines(treeGrid(1, fx)) };
+					return effect.lines;
+				}
 				const key = `${tree ? "t" : "f"}${step}`;
 				let lines = cache.get(key);
 				if (!lines) {
@@ -2676,6 +3700,7 @@ export default function (pi: ExtensionAPI) {
 				setBackground(face === 1);
 				// The band changes the layout, so it opens and closes only when the coin has come to rest.
 				scene?.show(face === 1, face === 1 && atRest);
+				lamps.show(face === 0);
 				if (face !== 1) return stopRadar();
 				if (!radarTimer) {
 					takeReading();
@@ -2849,6 +3874,7 @@ export default function (pi: ExtensionAPI) {
 						}
 					}
 					lastHeight = out.length;
+					lamps.header(face === 0 ? artLeft : -1);
 					return out;
 				},
 				/** Fullscreen mode only: click to flip the coin, drag to turn it by hand and throw it. */
@@ -2900,10 +3926,12 @@ export default function (pi: ExtensionAPI) {
 				invalidate() {
 					palette = readPalette(ctx.ui.theme);
 					cache.clear();
+					effect = undefined;
 				},
 				dispose() {
 					stopTick();
 					stopRadar();
+					lamps.dispose();
 					if (control === self) control = undefined;
 				},
 			};
@@ -2917,11 +3945,16 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// From here on the header scrolls away: the radar slows to one update a second.
-	pi.on("before_agent_start", async (event) => {
+	// On the tree face the first prompt breaks the header tree, so the header stays in view for
+	// that moment before the view goes to the newest message.
+	const startRun = () => {
 		control?.busy();
-		scene?.followEnd();
+		const hold = tree?.prompt() ?? 0;
+		if (hold > 0) setTimeout(() => scene?.followEnd(), hold);
+		else scene?.followEnd();
 		scene?.work(true);
-	});
+	};
+	pi.on("before_agent_start", async () => startRun());
 	pi.on("agent_start", async () => {
 		control?.busy();
 		scene?.followEnd();
@@ -2933,6 +3966,10 @@ export default function (pi: ExtensionAPI) {
 		// model goes back to thinking.
 		if (kind === "text_start" || kind === "text_delta") scene?.answer(true);
 		else if (kind === "thinking_start" || kind === "thinking_delta") scene?.answer(false);
+		if (kind && tree) {
+			const part = event.assistantMessageEvent as { delta?: string; contentIndex?: number; partial?: { content?: Array<{ name?: string }> } };
+			tree.delta(kind, part.delta ?? "", part.partial?.content?.[part.contentIndex ?? -1]?.name);
+		}
 	});
 	// For each tool the model uses, a devil takes someone from the city, tagged with the tool's name.
 	pi.on("tool_execution_start", async (event) => {
@@ -2942,9 +3979,30 @@ export default function (pi: ExtensionAPI) {
 		const what = [args.path, args.file_path, args.command, args.pattern, args.query, args.url].find((v) => typeof v === "string");
 		const detail = String(what ?? "").replace(/\s+/g, " ").trim();
 		scene?.demon(label, kind, strike, detail.length > 60 ? `${detail.slice(0, 59)}…` : detail);
+		tree?.toolStart(event.toolCallId, event.toolName, detail);
 		scene?.answer(false); // using a tool is work: back up to the top
 	});
 	pi.on("agent_end", async () => scene?.work(false));
+	// The instrument sums the run up only once Pi will not go on by itself: after agent_end a run
+	// can still retry, compact and retry, or take queued messages.
+	pi.on("agent_settled", async (event) => tree?.settle(event.aborted));
+	pi.on("turn_start", async (event) => tree?.turnStart(event.turnIndex));
+	pi.on("turn_end", async () => tree?.turnEnd());
+	pi.on("tool_execution_end", async (event) => tree?.toolEnd(event.toolCallId, event.isError));
+	// The last line a running tool has printed so far.
+	pi.on("tool_execution_update", async (event) => {
+		const partial = event.partialResult as { content?: Array<{ text?: string }> } | string | undefined;
+		const text = typeof partial === "string" ? partial : (partial?.content ?? []).map((part) => part?.text ?? "").join("\n");
+		const lines = text.split("\n").filter((line) => line.trim() !== "");
+		tree?.toolOutput(event.toolCallId, lines[lines.length - 1] ?? "");
+	});
+	pi.on("after_provider_response", async (event) => tree?.response(event.status));
+	pi.on("session_compact", async () => tree?.limit(false));
+	pi.on("message_end", async (event) => {
+		const message = event.message as { role?: string; stopReason?: string; usage?: ReplyUsage };
+		if (message.role !== "assistant") return;
+		tree?.messageEnd(message.usage, message.stopReason);
+	});
 	pi.on("user_bash", async () => {
 		control?.busy();
 		scene?.followEnd();
@@ -2958,7 +4016,114 @@ export default function (pi: ExtensionAPI) {
 		backgroundSet = false;
 		scene?.dispose();
 		scene = undefined;
+		tree?.dispose();
+		tree = undefined;
 	});
+
+	// The panel under the editor on the tree face: all six rows, one line, or nothing.
+	pi.registerCommand("instrument", {
+		description: "Tree-face panel under the editor: panel, line or off (no argument: next one)",
+		handler: async (args, ctx) => {
+			const wanted = String(args ?? "").trim().toLowerCase();
+			if (wanted && !INSTRUMENT_MODES.includes(wanted as InstrumentMode)) {
+				ctx.ui.notify(`Unknown setting "${wanted}". Use panel, line or off.`, "warning");
+				return;
+			}
+			instrumentMode = wanted
+				? (wanted as InstrumentMode)
+				: INSTRUMENT_MODES[(INSTRUMENT_MODES.indexOf(instrumentMode) + 1) % INSTRUMENT_MODES.length];
+			try {
+				writeFileSync(modeFile, `${JSON.stringify({ scene: sceneMode, instrument: instrumentMode }, null, 2)}\n`);
+			} catch {
+				// the choice still holds for this session
+			}
+			tree?.refresh();
+			ctx.ui.notify(`Instrument: ${instrumentMode}. It shows on the tree face while the model works.`, "info");
+		},
+	});
+
+	// For testing without a model: with PI_SEFIROT_DEMO set, /instrument-demo [seconds to the
+	// first token] plays a made-up run through the instrument: thinking, a file read, a command
+	// that fails, a pause in the stream, two tools at once, and an answer.
+	if (process.env.PI_SEFIROT_DEMO) {
+		pi.registerCommand("instrument-demo", {
+			description: "Play a simulated run on the tree instrument (argument: seconds to first token)",
+			handler: async (args) => {
+				const wait = Math.max(0, Number(String(args ?? "").trim() || 2)) * 1000;
+				const words = "the panel has to open under the editor without moving the transcript so the wrap must record the height of the dock before the compose step runs and the lights need to know where to land ".split(" ");
+				let at = 0;
+				let word = 0;
+				const later = (ms: number, run: () => void) => {
+					at += ms;
+					setTimeout(run, at);
+				};
+				const stream = (kind: string, ms: number, every: number, name?: string) => {
+					for (let t = 0; t < ms; t += every) {
+						later(every, () => {
+							let text = "";
+							for (let n = 1 + Math.floor(Math.random() * 4); n > 0; n--) text += `${words[word++ % words.length]} `;
+							tree?.delta(kind, text, name);
+						});
+					}
+				};
+				startRun();
+				tree?.turnStart(0);
+				later(wait, () => tree?.delta("thinking_start", ""));
+				stream("thinking_delta", 2500, 45);
+				later(60, () => tree?.delta("toolcall_start", "", "read"));
+				stream("toolcall_delta", 400, 40, "read");
+				later(40, () => tree?.messageEnd({ input: 800, cacheRead: 200, output: 300 }, "toolUse"));
+				later(20, () => tree?.toolStart("t1", "read", "/home/user/project/extensions/sefirot-header.ts"));
+				later(900, () => {
+					tree?.toolEnd("t1", false);
+					tree?.turnEnd();
+				});
+				later(150, () => tree?.turnStart(1));
+				later(700, () => tree?.delta("thinking_start", ""));
+				stream("thinking_delta", 1200, 45);
+				later(60, () => tree?.delta("toolcall_start", "", "bash"));
+				stream("toolcall_delta", 200, 40, "bash");
+				later(20, () => tree?.messageEnd({ input: 100, cacheRead: 900, output: 200 }, "toolUse"));
+				later(20, () => tree?.toolStart("t2", "bash", "cd /home/user/project && npm test -- --reporter dot 2>&1 | tail -40"));
+				for (let n = 1; n <= 6; n++) later(400, () => tree?.toolOutput("t2", `  ✓ suite ${n} passed (${n * 12} tests)`));
+				later(300, () => {
+					tree?.toolOutput("t2", "  ✗ 1 failing: header renders at 84 columns");
+					tree?.toolEnd("t2", true); // this one fails
+					tree?.turnEnd();
+				});
+				later(150, () => tree?.turnStart(2));
+				later(800, () => tree?.delta("thinking_start", ""));
+				stream("thinking_delta", 900, 45);
+				// The stream goes quiet for longer than QUIET_S.
+				later(QUIET_S * 1000 + 1500, () => tree?.delta("thinking_delta", "the stream went quiet there and the panel said so "));
+				stream("thinking_delta", 600, 45);
+				later(60, () => tree?.delta("toolcall_start", "", "grep"));
+				stream("toolcall_delta", 160, 40, "grep");
+				later(20, () => tree?.delta("toolcall_start", "", "bash"));
+				stream("toolcall_delta", 240, 40, "bash");
+				later(20, () => {
+					tree?.messageEnd({ input: 120, cacheRead: 1000, output: 260 }, "toolUse");
+					tree?.toolStart("t3", "grep", "MINI_CELL");
+					tree?.toolStart("t4", "bash", "cd ~/project && rg -n 'panelLines' extensions/ | head -20");
+				});
+				later(700, () => tree?.toolEnd("t3", false));
+				later(500, () => {
+					tree?.toolEnd("t4", false);
+					tree?.turnEnd();
+				});
+				later(150, () => tree?.turnStart(3));
+				later(900, () => tree?.delta("text_start", ""));
+				stream("text_delta", 4000, 35);
+				later(60, () => {
+					tree?.messageEnd({ input: 100, cacheRead: 1100, output: 600 }, "stop");
+					tree?.turnEnd();
+					scene?.work(false);
+					tree?.settle();
+				});
+				demoUntil = performance.now() + at + 1000;
+			},
+		});
+	}
 
 	pi.registerCommand("sefirot", {
 		description: "Flip the header coin: Tree of Life and its theme, or the figures and the hell theme",
@@ -2982,7 +4147,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			sceneMode = wanted ? (wanted as SceneMode) : SCENE_MODES[(SCENE_MODES.indexOf(sceneMode) + 1) % SCENE_MODES.length];
 			try {
-				writeFileSync(modeFile, `${JSON.stringify({ scene: sceneMode }, null, 2)}\n`);
+				writeFileSync(modeFile, `${JSON.stringify({ scene: sceneMode, instrument: instrumentMode }, null, 2)}\n`);
 			} catch {
 				// the choice still holds for this session
 			}
@@ -3002,8 +4167,11 @@ export default function (pi: ExtensionAPI) {
 			enabled = false;
 			ctx.ui.setHeader(undefined);
 			ctx.ui.setWidget(SCENE_KEY, undefined);
+			ctx.ui.setWidget(TREE_KEY, undefined);
 			scene?.dispose();
 			scene = undefined;
+			tree?.dispose();
+			tree = undefined;
 		},
 	});
 }

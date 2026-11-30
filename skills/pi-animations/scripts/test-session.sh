@@ -29,9 +29,10 @@ src=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
 tmux kill-session -t pi-anim 2>/dev/null || true
 rm -rf "$copy"
 mkdir -p "$copy/extensions" "$copy/themes"
-for name in sefirot-header.ts slash-show.ts model-balls.ts maintenance-bay.ts; do
+for name in sefirot-header.ts slash-show.ts model-heart.ts thinking-show.ts maintenance-bay.ts; do
 	if [ -f "$src/extensions/$name" ]; then cp "$src/extensions/$name" "$copy/extensions/"; fi
 done
+if [ -d "$src/extensions/shows" ]; then cp -r "$src/extensions/shows" "$copy/extensions/"; fi
 cp "$src"/themes/*.json "$copy/themes/" 2>/dev/null || true
 cp "$real/settings.json" "$copy/" 2>/dev/null || true
 if [ -f "$real/sefirot-header.json" ]; then cp "$real/sefirot-header.json" "$copy/"; fi

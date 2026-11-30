@@ -3,12 +3,16 @@
  *
  * While the list of slash commands is open, an animation plays to the right of it: a total
  * solar eclipse; a beating heart while the `model` command is highlighted or `/model` has
- * been typed; bouncing balls for `thinking`, more of them and faster the higher the
- * thinking level (the level in use, or the one highlighted while choosing); and a fractal
- * tree that grows and sways for `tree`. It is exactly as tall as
- * the list, row for row, and drawn in the list's own tones: the theme's dim, muted and text
- * colours. Where the terminal is too narrow to fit it beside the list it plays under the
- * list instead, or is left out if there is no room there.
+ * been typed; a fractal tree that grows and sways for `tree`; and for `thinking` a small show
+ * that shuffles through its set every few seconds, and whenever the highlight moves from one
+ * thinking level to another — bouncing balls (more of them and faster the higher the
+ * thinking level in use or highlighted), a flight over a gridded landscape and a puzzle cube
+ * in ASCII, a Klein bottle in dense ASCII and a double helix in ASCII. (Choosing `/thinking`
+ * opens its dialog, where thinking-show.ts plays a coloured set.) The pictures are exactly
+ * as tall as the list, row for row, and drawn in the
+ * list's own tones: the theme's dim, muted and text colours. Where the terminal is too
+ * narrow to fit it beside the list it plays under the list instead, or is left out if there
+ * is no room there.
  *
  * It plays on every theme except the figures face's "hell" theme, which has a show of its own.
  *
@@ -40,6 +44,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth } from "@earendil-works/pi-tui";
+import { SHOW_BY_NAME, brightness, shuffler, type Frame, type Show } from "./shows/shows.ts";
 
 const WIDGET_KEY = "slash-show";
 const FRAME_MS = 60;
@@ -53,6 +58,8 @@ const LIST_KEPT = 46; // columns the list always keeps: the picture goes beside 
 const SIDE_MIN_ROWS = 4; // beside a list shorter than this there is no eclipse or heart
 const BOX_MIN_ROWS = 6; // the tree gets at least this many rows, even beside a shorter list
 const BOX_MAX_ROWS = 10; // ... and at most this many when it has to go under the list
+const THINK_MIN_ROWS = 13; // the thinking show is taller than a short list: these drawings need the room
+const SHUFFLE_MS = 5000; // how long each of the thinking shows plays before the next one
 const SUN_ROWS = 12; // rows of the eclipse drawing the sun itself spans, at full size
 const ECLIPSE_SIZE = { cols: 64, rows: 27 };
 const HEART_SIZE = { cols: 52, rows: 24 };
@@ -510,8 +517,19 @@ function findEditor(node: unknown, depth: number): Editor | undefined {
 export default function (pi: ExtensionAPI) {
 	let enabled = true;
 	let timer: ReturnType<typeof setInterval> | undefined;
-	let playing: "eclipse" | "heart" | "balls" | "tree" | undefined;
+	let playing: "eclipse" | "heart" | "thinking" | "tree" | undefined;
 	let ballLevel = "medium"; // the thinking level the balls are showing
+	// The thinking picture is a shuffle: the bouncing balls, and four of the shows from
+	// shows.ts. The ascii-magic balls and the Chladni figures are kept for the coloured
+	// `/thinking` dialog (thinking-show.ts).
+	const PHYSICS = "physics";
+	const THINK_SHOWS = [PHYSICS, "terrain", "cube", "klein", "helix"];
+	// All of them in turn, in a new order each time round.
+	const nextThinking = shuffler(THINK_SHOWS.filter((name) => name === PHYSICS || SHOW_BY_NAME[name]));
+	let thinkShow = PHYSICS; // which of them is playing
+	let thinkHighlight: string | undefined; // the item highlighted when it started
+	let thinkAt = 0; // when it started, so each one plays from its beginning
+	const thinkPieces = new Map<string, (t: number) => Frame>(); // one per show and size
 	let changedAt = 0; // when the picture last changed: the tree grows from then
 	let openedAt = 0; // when the command list opened: the eclipse starts from its beginning each time
 	let listRows = 0; // the tallest the command list has been since it opened
@@ -541,8 +559,50 @@ export default function (pi: ExtensionAPI) {
 				/** Those lines in the list's tones. */
 				const toned = (lines: string[]): string[] => {
 					const tone = tones(ctx.ui.theme);
-					if (playing === "balls") return paint(lines, tone.balls, RESET);
+					if (playing === "thinking") return paint(lines, tone.balls, RESET);
 					return playing === "heart" ? paint(lines, tone.heart, RESET) : paint(lines, tone.eclipse, tone.flare);
+				};
+				/** A show's frame as lines in the list's tones, its own colours read for brightness. */
+				const shown = (frame: Frame, show: Show): string[] => {
+					const shades = tones(ctx.ui.theme).shades;
+					const out: string[] = [];
+					for (let r = 0; r < frame.rows; r++) {
+						let line = " ".repeat(INDENT);
+						let current = "";
+						for (let c = 0; c < frame.cols; c++) {
+							const i = r * frame.cols + c;
+							const ch = frame.ch[i];
+							if (ch !== " ") {
+								const step = Math.min(shades.length - 1, Math.round(brightness(show, frame.key[i]) * (shades.length - 1)));
+								if (shades[step] !== current) {
+									current = shades[step];
+									line += current;
+								}
+							}
+							line += ch;
+						}
+						out.push(current ? line + RESET : line);
+					}
+					return out;
+				};
+				/** The next of the thinking shows. */
+				const shuffleThinking = (now: number) => {
+					thinkShow = nextThinking();
+					thinkAt = now;
+				};
+				/** The thinking picture this moment: the bouncing balls at the level in use, or a show. */
+				const thinkFrame = (rows: number, cols: number): string[] => {
+					const now = performance.now();
+					if (thinkShow === PHYSICS) return toned(balls(rows, cols, ballLevel, (now - started) / 1000));
+					const show = SHOW_BY_NAME[thinkShow] ?? SHOW_BY_NAME.balls;
+					const key = `${show.name}@${cols}x${rows}`;
+					let piece = thinkPieces.get(key);
+					if (!piece) {
+						if (thinkPieces.size > 8) thinkPieces.clear(); // the terminal was resized through many sizes
+						piece = show.make(cols, rows);
+						thinkPieces.set(key, piece);
+					}
+					return shown(piece((now - thinkAt) / 1000), show);
 				};
 				/**
 				 * The picture for the side of a list `rows` tall: exactly that many rows, no wider than
@@ -552,7 +612,7 @@ export default function (pi: ExtensionAPI) {
 				/** The tree in a box of that size, in the list's tones. */
 				const boxed = (rows: number, cols: number): string[] => {
 					const now = performance.now();
-					if (playing === "balls") return toned(balls(rows, cols, ballLevel, (now - started) / 1000));
+					if (playing === "thinking") return thinkFrame(rows, cols);
 					const shades = tones(ctx.ui.theme).shades;
 					return fractalTree(rows, cols, (now - changedAt) / 1000).map((cells) => {
 						let out = " ".repeat(INDENT);
@@ -571,11 +631,11 @@ export default function (pi: ExtensionAPI) {
 					// Every picture plays on the same stage: one width for all of them at this list height,
 					// each centred in it. So the heart, the tree and the eclipse share one middle column,
 					// and nothing shifts sideways when the highlight moves from one command to the next.
-					const boxed_ = playing === "balls" || playing === "tree";
-					// A short list still gets a box tall enough for the tree to grow in.
-					const tall = boxed_ ? Math.max(rows, BOX_MIN_ROWS) : rows;
+					const boxed_ = playing === "thinking" || playing === "tree";
+					// A short list still gets a box tall enough for these drawings to read in.
+					const tall = boxed_ ? Math.max(rows, playing === "thinking" ? THINK_MIN_ROWS : BOX_MIN_ROWS) : rows;
 					const eclipseScale = Math.min(1, (tall - 2) / SUN_ROWS);
-					const stage = Math.min(room, Math.max(24, tall * 4, Math.round(ECLIPSE_SIZE.cols * eclipseScale)));
+					const stage = Math.min(room, Math.max(24, tall * (playing === "thinking" ? 3 : 4), Math.round(ECLIPSE_SIZE.cols * eclipseScale)));
 					if (stage < 16) return undefined;
 					if (boxed_) return { lines: boxed(tall, stage), cols: stage };
 					if (rows < SIDE_MIN_ROWS) return undefined;
@@ -628,6 +688,7 @@ export default function (pi: ExtensionAPI) {
 					});
 					return out;
 				};
+				let seen: string | undefined; // the item highlighted in the list, as wanted() last read it
 				/** Which animation the editor calls for right now, if any. */
 				const wanted = (): typeof playing => {
 					if (!enabled || ctx.ui.theme.name === SKIP_THEME) return undefined;
@@ -643,6 +704,7 @@ export default function (pi: ExtensionAPI) {
 						target.render = (width: number) => withPicture(own(width), width, target);
 						wrapped.add(target);
 					}
+					seen = undefined;
 					if (!editor?.isShowingAutocomplete()) return undefined;
 					const text = editor.getText?.() ?? "";
 					if (!text.startsWith("/")) return undefined;
@@ -656,24 +718,35 @@ export default function (pi: ExtensionAPI) {
 					}
 					listRows = playing ? Math.max(listRows, rows) : rows;
 					const highlighted = editor.autocompleteList?.getSelectedItem?.()?.value;
+					seen = highlighted;
 					const typedIt = text === `/${HEART_COMMAND}` || text.startsWith(`/${HEART_COMMAND} `);
 					if (typedIt || highlighted === HEART_COMMAND) return "heart";
-					// `thinking` highlighted, or its levels being chosen from: the balls, for the level that
-					// is highlighted if one is, and otherwise for the level in use.
+					// `thinking` highlighted, or its levels being chosen from: the thinking show, whose balls
+					// take the level that is highlighted if one is, and otherwise the level in use.
 					if (highlighted === BALL_COMMAND || text === `/${BALL_COMMAND}` || text.startsWith(`/${BALL_COMMAND} `)) {
 						const current = String(pi.getThinkingLevel());
 						ballLevel = highlighted && BALL_LEVELS.includes(highlighted) ? highlighted : current;
-						return "balls";
+						return "thinking";
 					}
 					if (highlighted === TREE_COMMAND || text === `/${TREE_COMMAND}` || text.startsWith(`/${TREE_COMMAND} `)) return "tree";
 					return "eclipse";
 				};
 				clearInterval(timer);
 				timer = setInterval(() => {
+					const now = performance.now();
 					const next = wanted();
-					if (next && !playing) openedAt = performance.now();
+					if (next && !playing) openedAt = now;
 					const changed = next !== playing;
-					if (changed) changedAt = performance.now();
+					// The thinking picture moves on every few seconds, and whenever the highlight moves
+					// between its levels, as the `/thinking` dialog's does.
+					const highlight = next === "thinking" ? seen : undefined;
+					if (changed) {
+						changedAt = now;
+						if (next === "thinking") shuffleThinking(now);
+					} else if (next === "thinking" && (now - thinkAt > SHUFFLE_MS || highlight !== thinkHighlight)) {
+						shuffleThinking(now);
+					}
+					thinkHighlight = highlight;
 					playing = next;
 					if (playing || changed) root.requestRender();
 				}, FRAME_MS);
@@ -686,7 +759,7 @@ export default function (pi: ExtensionAPI) {
 						// Both pictures share one scale, so switching between them does not resize the eclipse.
 						const scale = Math.min(1, (root.terminal.rows - ROWS_KEPT - listRows) / ECLIPSE_SIZE.rows, (width - INDENT) / ECLIPSE_SIZE.cols);
 						if (scale < MIN_SCALE) return [];
-						if (playing === "balls" || playing === "tree") {
+						if (playing === "thinking" || playing === "tree") {
 							const rows = Math.min(BOX_MAX_ROWS, Math.round(ECLIPSE_SIZE.rows * scale));
 							return boxed(rows, Math.min(width - INDENT - 1, rows * 4));
 						}
@@ -708,6 +781,7 @@ export default function (pi: ExtensionAPI) {
 		clearInterval(timer);
 		timer = undefined;
 		playing = undefined;
+		thinkPieces.clear();
 		// Give the editors their own render() back (the instance property shadowed the class method).
 		for (const editor of wrapped) delete (editor as { render?: unknown }).render;
 		wrapped.clear();

@@ -10,10 +10,16 @@ The eclipse and the heart in `extensions/slash-show.ts` are adapted from
 [heart](https://ascii.rest/heart/)), MIT licensed, copyright (c) 2026
 [bas3line](https://github.com/bas3line). The full notice is in that file's opening comment.
 
-The bouncing balls in `extensions/model-balls.ts` take their look from ascii.rest's
-[bouncing-balls](https://ascii.rest/bouncing-balls/) animation.
+The heart in `extensions/model-heart.ts` is the same surface as the one in `slash-show.ts`
+and keeps the same notice; its solid, many-character look follows
+[Heart 3D](https://www.ascii-magic.com/ascii/heart-3d) by ASCII Magic, MIT licensed.
 
 ## ASCII Magic
+
+The six shows in `extensions/shows/shows.ts` — bouncing balls, terrain flyover, puzzle cube,
+Klein bottle, double helix and Chladni figures — are adapted from ASCII Magic's pieces of
+the same names (https://www.ascii-magic.com/ascii/), copyright (c) 2026 ASCII Magic, MIT
+licensed. The full notice is in that file's opening comment.
 
 The gear, wrench and hazard stripes in `extensions/maintenance-bay.ts` are adapted from
 [Maintenance Mode](https://www.ascii-magic.com/ascii/maintenance-mode) by ASCII Magic,
